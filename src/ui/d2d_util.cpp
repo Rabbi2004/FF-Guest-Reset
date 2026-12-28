@@ -591,4 +591,25 @@ bool Canvas::draw_png_resource(int res_id, const Rect& box, float radius, float 
     return true;
 }
 
+bool Canvas::draw_png_cover(int res_id, const Rect& box, float opacity) {
+    ID2D1Bitmap* bmp = png_bitmap(res_id);
+    if (!bmp || !rt_ || !box.valid()) return false;
+    const D2D1_SIZE_F sz = bmp->GetSize();
+    if (sz.width <= 0.0f || sz.height <= 0.0f) return false;
+    // Scale so the image fills the box, then crop the centred overflow.
+    const float scale = std::max(box.w() / sz.width, box.h() / sz.height);
+    const float sw = box.w() / scale, sh = box.h() / scale;
+    const D2D1_RECT_F src{(sz.width - sw) * 0.5f, (sz.height - sh) * 0.5f, (sz.width + sw) * 0.5f,
+                          (sz.height + sh) * 0.5f};
+    rt_->DrawBitmap(bmp, box.d2d(), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+    return true;
+}
+
+bool Canvas::png_resource_size(int res_id, D2D1_SIZE_F& out) {
+    ID2D1Bitmap* bmp = png_bitmap(res_id);
+    if (!bmp) return false;
+    out = bmp->GetSize();
+    return out.width > 0.0f && out.height > 0.0f;
+}
+
 }  // namespace ui

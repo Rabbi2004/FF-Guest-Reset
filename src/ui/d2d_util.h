@@ -178,6 +178,11 @@ public:
     // fit `box` while preserving its aspect ratio.  Returns false when the
     // resource is not compiled into the EXE (the caller draws a fallback).
     bool draw_png_resource(int res_id, const Rect& box, float radius = 0.0f, float opacity = 1.0f);
+    // Like draw_png_resource but scales to COVER `box` (fills it, cropping the
+    // overflow) — used for full-bleed backdrop art such as the splash.
+    bool draw_png_cover(int res_id, const Rect& box, float opacity = 1.0f);
+    // Pixel size of an embedded PNG resource (false when not compiled in).
+    bool png_resource_size(int res_id, D2D1_SIZE_F& out);
 
 private:
     ComPtr<IDWriteTextFormat> get_format(const TextStyle& style);

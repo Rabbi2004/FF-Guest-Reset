@@ -46,6 +46,7 @@ inline constexpr int kResLogoApp = 102;     // resources\logo.png      (title ba
 inline constexpr int kResLogoFFMax = 103;   // resources\ffmax_logo.png (Free Fire MAX card)
 inline constexpr int kResLogoFF = 104;      // resources\ff_logo.png    (Free Fire card)
 inline constexpr int kResLogoUpdate = 105;  // resources\update_logo.png (update banner / dialog)
+inline constexpr int kResSplash = 106;      // resources\splash.png (cinematic startup backdrop)
 
 namespace ui {
 
@@ -639,6 +640,10 @@ struct AppUi::Impl {
     void draw_modal_settings(const Rect& p);
     void draw_modal_updates(const Rect& p);
     void draw_splash();
+    void draw_splash_weather(const ffg::WeatherSnapshot& wx, float cloud, float rain_amt, float fog_amt, float grey,
+                             float night, float dayl, float horizon_y);
+    void draw_splash_hud(const Rect& panel, const Rect& bar, float load_tx, float load_ty, const ffg::SolarInfo& sun,
+                         const ffg::WeatherSnapshot& wx, double hh);
     void draw_splash_branding(const ffg::SolarInfo& sun, const ffg::WeatherSnapshot& wx, double hh, float dayl,
                               float night);
     void draw_toast();
