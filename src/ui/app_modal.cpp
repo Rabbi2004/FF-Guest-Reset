@@ -94,6 +94,7 @@ void AppUi::Impl::draw_modal_confirm(const Rect& p) {
         Rect xr{p.r - 18.0f - 26.0f, hy + 2.0f, p.r - 18.0f, hy + 28.0f};
         float hv = hover_val(ID_CONFIRM_CANCEL), pv = press_val(ID_CONFIRM_CANCEL);
         canvas_.fill_rrect(xr, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        draw_hover_fx(ID_CONFIRM_CANCEL, xr, 6.0f);
         canvas_.draw_glyph(L"\uE8BB", xr, mix(rgba(col::kMuted), rgba(col::kText), hv), 9.0f);
         regions_.push_back({ID_CONFIRM_CANCEL, xr});
     }
@@ -219,6 +220,7 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
         Rect xr{p.r - 18.0f - 26.0f, hy + 2.0f, p.r - 18.0f, hy + 28.0f};
         float hv = hover_val(ID_SETTINGS_CLOSE), pv = press_val(ID_SETTINGS_CLOSE);
         canvas_.fill_rrect(xr, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        draw_hover_fx(ID_SETTINGS_CLOSE, xr, 6.0f);
         canvas_.draw_glyph(L"\uE8BB", xr, mix(rgba(col::kMuted), rgba(col::kText), hv), 9.0f);
         regions_.push_back({ID_SETTINGS_CLOSE, xr});
     }
@@ -250,6 +252,7 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
         } else {
             canvas_.fill_rrect(tr, 8.0f, rgba(0xFFFFFF, 0.045f * hv));
         }
+        draw_hover_fx(tabs[i].id, tr, 8.0f);
         Rect ic{tr.l + 11.0f, tr.cy() - 11.0f, tr.l + 33.0f, tr.cy() + 11.0f};
         canvas_.fill_rrect(ic, 6.0f, rgba(sel ? col::kGold : 0xFFFFFF, sel ? 0.16f : 0.06f));
         canvas_.draw_glyph(tabs[i].glyph, ic, sel ? rgba(col::kGoldHi) : mix(rgba(col::kMuted), rgba(col::kText), hv),
@@ -320,6 +323,7 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
                 } else if (hv > 0.01f) {
                     canvas_.fill_rrect(rr, 6.0f, rgba(0xFFFFFF, 0.05f * hv));
                 }
+                draw_hover_fx(rid, rr, 6.0f);
                 canvas_.fill_circle(rr.l + 11.0f, rr.cy(), 2.6f, sel ? rgba(col::kGold) : rgba(col::kMuted, 0.8f));
                 const float app_x = rr.r - 8.0f - 104.0f;
                 const float date_x = app_x - 6.0f - 66.0f;
@@ -534,6 +538,7 @@ void AppUi::Impl::draw_modal_updates(const Rect& p) {
         Rect xr{p.r - 18.0f - 26.0f, hy + 2.0f, p.r - 18.0f, hy + 28.0f};
         float hv = hover_val(ID_UPDATES_CLOSE), pv = press_val(ID_UPDATES_CLOSE);
         canvas_.fill_rrect(xr, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        draw_hover_fx(ID_UPDATES_CLOSE, xr, 6.0f);
         canvas_.draw_glyph(L"\uE8BB", xr, mix(rgba(col::kMuted), rgba(col::kText), hv), 9.0f);
         regions_.push_back({ID_UPDATES_CLOSE, xr});
     }

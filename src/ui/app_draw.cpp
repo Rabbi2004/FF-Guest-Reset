@@ -16,7 +16,90 @@ namespace {
 constexpr float kBannerH = kUpdatePopupH + 8.0f;
 constexpr float kPadX = 14.0f;
 
+// Deterministic hash -> [0,1). Used to give each button/particle a stable but
+// varied seed so the hover FX look random without any per-frame allocation.
+inline float fx_rand(uint32_t s) {
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return static_cast<float>(s % 100000u) * 0.00001f;
+}
+
 }  // namespace
+
+// ============================================================================
+// Premium hover FX: Magic Stardust + Electric Lightning + Crystal Shimmer.
+// Drawn inside a rounded, clipped layer so every spark stays within the button
+// bounds. Fully stateless — driven by hover_val(id) so it eases in on enter and
+// fades out smoothly on leave. Skipped entirely when the button is not hovered.
+// ============================================================================
+void AppUi::Impl::draw_hover_fx(int id, const Rect& rc, float radius, float alpha) {
+    const float hv = hover_val(id) * alpha;
+    if (hv <= 0.01f || rc.w() < 10.0f || rc.h() < 8.0f) return;
+    const float t = static_cast<float>(now_);
+    const uint32_t seed = static_cast<uint32_t>(id + 131) * 2654435761u;
+
+    canvas_.push_layer(rc, radius, 1.0f);
+
+    // 1) Crystal Shimmer: a bright light streak sweeping across the surface.
+    {
+        const float period = 2.4f;
+        const float ph = static_cast<float>(std::fmod(t * 0.9f + fx_rand(seed) * period, period)) / period;
+        const float a = hv * std::sin(ph * 3.14159265f);
+        const float sx = rc.l + rc.w() * (-0.30f + 1.60f * ph);
+        canvas_.fill_glow(sx, rc.cy(), rc.w() * 0.16f + 8.0f, rc.h() * 0.85f, rgba(0x9BE8FF, 0.14f * a),
+                          rgba(0x9BE8FF, 0.0f));
+        canvas_.fill_glow(sx - 6.0f, rc.cy(), rc.w() * 0.07f + 4.0f, rc.h() * 0.62f, rgba(0xC7B6FF, 0.12f * a),
+                          rgba(0xC7B6FF, 0.0f));
+    }
+
+    // 2) Magic Stardust: drifting, twinkling micro-stars in cyan/blue/violet.
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t s2 = seed + static_cast<uint32_t>(i) * 977u;
+        const float bx = fx_rand(s2), by = fx_rand(s2 + 1u), phz = fx_rand(s2 + 2u) * 6.2831853f;
+        const float spd = 0.6f + fx_rand(s2 + 3u) * 1.1f;
+        const float x = rc.l + 3.0f + bx * (rc.w() - 6.0f) + std::sin(t * 0.8f * spd + phz) * 2.6f;
+        const float y = rc.t + 3.0f + by * (rc.h() - 6.0f) + std::cos(t * 0.65f * spd + phz * 1.7f) * 2.2f;
+        const float twk = 0.5f + 0.5f * std::sin(t * (1.4f + fx_rand(s2 + 4u) * 2.2f) + phz * 2.3f);
+        const float al = hv * (0.10f + 0.90f * twk * twk);
+        const uint32_t cols[3] = {0x22D3EE, 0x5A9CF8, 0xA78BFA};
+        const uint32_t c = cols[i % 3];
+        canvas_.fill_glow(x, y, 2.6f + 2.2f * twk, 2.6f + 2.2f * twk, rgba(c, 0.30f * al), rgba(c, 0.0f));
+        canvas_.fill_circle(x, y, 0.8f + 0.6f * twk, rgba(0xFFFFFF, 0.65f * al));
+        if (twk > 0.88f) {  // sparkle cross flare at peak twinkle
+            const float L = 1.8f + 2.6f * twk;
+            canvas_.draw_line(x - L, y, x + L, y, rgba(c, 0.45f * al), 1.0f);
+            canvas_.draw_line(x, y - L, x, y + L, rgba(c, 0.45f * al), 1.0f);
+        }
+    }
+
+    // 3) Electric Lightning: short flickering jagged arcs inside the surface.
+    {
+        const float cycle = 1.7f;
+        const float bt = static_cast<float>(std::fmod(t + fx_rand(seed + 555u) * cycle, cycle));
+        if (bt < 0.22f) {
+            const float life = 1.0f - bt / 0.22f;
+            const float flick = 0.55f + 0.45f * std::sin(t * 47.0f);
+            const float ba = hv * life * flick;
+            const uint32_t shape = static_cast<uint32_t>(t * 24.0f) % 7u;
+            const float y0 = rc.t + rc.h() * (0.30f + 0.40f * fx_rand(seed + 91u + shape));
+            float px = rc.l + 2.0f;
+            float py = y0 + (fx_rand(seed + shape + 11u) - 0.5f) * rc.h() * 0.30f;
+            const int segs = 5;
+            for (int sgi = 1; sgi <= segs; ++sgi) {
+                const float nx = rc.l + 2.0f + (rc.w() - 4.0f) * (static_cast<float>(sgi) / segs);
+                const float ny =
+                    y0 + (fx_rand(seed + shape + static_cast<uint32_t>(sgi) * 31u) - 0.5f) * rc.h() * 0.55f;
+                canvas_.draw_line(px, py, nx, ny, rgba(0x5A9CF8, 0.28f * ba), 2.2f);
+                canvas_.draw_line(px, py, nx, ny, rgba(0xDFF6FF, 0.55f * ba), 1.0f);
+                px = nx;
+                py = ny;
+            }
+        }
+    }
+
+    canvas_.pop_layer();
+}
 
 // ============================================================================
 // Frame orchestration
@@ -153,6 +236,7 @@ void AppUi::Impl::draw_titlebar() {
         D2D1_COLOR_F bg = b.close ? rgba(0xE5484D, 0.96f * hv) : rgba(0xFFFFFF, 0.08f * hv);
         if (pv > 0.01f) bg = b.close ? rgba(0xC93B40, 0.98f) : rgba(0xFFFFFF, 0.13f * std::max(hv, 0.55f));
         canvas_.fill_rrect(rc, 6.0f, bg);
+        draw_hover_fx(b.id, rc, 6.0f);
         D2D1_COLOR_F gc = b.close ? mix(rgba(col::kTextSoft), rgba(0xFFFFFF), hv)
                                   : mix(rgba(col::kMuted), rgba(col::kText), hv);
         canvas_.draw_glyph(b.glyph, rc, gc, 9.5f);
@@ -210,6 +294,7 @@ void AppUi::Impl::draw_banner(float h) {
         float hv = interactive ? hover_val(ID_BANNER_CLOSE) : 0.0f;
         float pv = interactive ? press_val(ID_BANNER_CLOSE) : 0.0f;
         canvas_.fill_rrect(close_rc, 6.0f, rgba(0xFFFFFF, (0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)) * e));
+        draw_hover_fx(ID_BANNER_CLOSE, close_rc, 6.0f, e);
         canvas_.draw_glyph(L"\uE8BB", close_rc, AC(mix(rgba(col::kMuted), rgba(col::kText), hv), 1.0f), 9.0f);
         if (interactive) regions_.push_back({ID_BANNER_CLOSE, close_rc});
     }
@@ -222,6 +307,7 @@ void AppUi::Impl::draw_banner(float h) {
         D2D1_COLOR_F bg = mix(rgba(col::kGold), rgba(0xFFFFFF), 0.12f * hv);
         if (pv > 0.01f) bg = mix(bg, rgba(0x000000), 0.08f * pv);
         canvas_.fill_rrect(inst_rc, 6.0f, AC(bg, 1.0f));
+        draw_hover_fx(ID_BANNER_INSTALL, inst_rc, 6.0f, e);
         text_v(canvas_, t_install, inst_rc.l, cy, inst_rc.w(), 11.0f, 600, "Segoe UI", A(0x1B1303, 1.0f), Align::Center);
         if (interactive) regions_.push_back({ID_BANNER_INSTALL, inst_rc});
     }
@@ -426,6 +512,9 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
         if (bordered) canvas_.stroke_rrect(rc, radius, c_border, 1.0f);
     }
 
+    // Premium hover FX layered over the button surface (clipped to its shape).
+    if (live) draw_hover_fx(id, rc, radius);
+
     // Content: [spinner | red dot | bolt | glyph] + label, centred.
     const float icon_w = spinner ? 15.0f : (red_dot ? 14.0f : (bolt ? 14.0f : (glyph ? 15.0f : 0.0f)));
     const float gap = icon_w > 0.0f ? 7.0f : 0.0f;
@@ -528,6 +617,7 @@ void AppUi::Impl::draw_footer() {
         float hv = hover_val(ID_SETTINGS);
         float pv = press_val(ID_SETTINGS);
         canvas_.fill_rrect(gear, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        draw_hover_fx(ID_SETTINGS, gear, 6.0f);
         canvas_.draw_glyph(L"\uE713", gear, mix(rgba(col::kMuted), rgba(col::kText), hv), 11.0f);
         regions_.push_back({ID_SETTINGS, gear});
     }
@@ -560,6 +650,7 @@ void AppUi::Impl::draw_footer() {
     float hv = hover_val(ID_BACKUP_FOLDER);
     float pv = press_val(ID_BACKUP_FOLDER);
     canvas_.fill_rrect(chip, 6.0f, rgba(0xFFFFFF, 0.065f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+    draw_hover_fx(ID_BACKUP_FOLDER, chip, 6.0f);
 
     float x = chip.l + 8.0f;
     canvas_.draw_glyph(L"\uE8B7", Rect{x, cy - 8.0f, x + 15.0f, cy + 8.0f},

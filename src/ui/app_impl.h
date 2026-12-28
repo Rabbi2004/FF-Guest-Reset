@@ -620,6 +620,8 @@ struct AppUi::Impl {
     bool draw_button(int id, const Rect& rc, const std::string& label, BtnKind kind, const wchar_t* glyph = nullptr,
                      bool enabled = true, float radius = 10.0f, float font = 12.5f, bool bolt = false,
                      bool spinner = false, bool red_dot = false);
+    // Premium hover FX (stardust + lightning + crystal shimmer), clipped inside the button.
+    void draw_hover_fx(int id, const Rect& rc, float radius, float alpha = 1.0f);
     void draw_toggle(int id, float x, float cy, bool on, uint32_t accent);
     void draw_input_field(int id, const Rect& rc, const std::string& text, const std::string& placeholder, int focus_id,
                           float font, const char* fam);

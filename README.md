@@ -58,7 +58,9 @@ a verified pre-reset backup system and signed online auto-updates.
 - **Compact fixed-size desktop UI** — custom borderless window locked to one compact
   size (660×500 logical, DPI-scaled; cannot be resized or maximised), continuous
   ambient animations (drifting background glows, accent sweeps, breathing status
-  indicators, button sheen and hover/press feedback, staggered entrance) and a
+  indicators, button sheen and hover/press feedback, premium hover FX (magic
+  stardust sparks, electric arcs, crystal shimmer) on every button, staggered
+  entrance) and a
   DPI-aware (Per-Monitor V2) graphite/amber theme.
 - **Voice confirmation** — when a guest reset completes, the Windows speech engine
   says *“Guest reset done”* out loud.
