@@ -150,7 +150,7 @@ void AppUi::Impl::draw_splash_hud(const Rect& panel, const Rect& bar, float load
     // When the artwork supplies its own static bar, hide it behind a HUD panel so
     // only the live animated bar is visible.
     if (panel.valid()) {
-        canvas_.fill_rrect(panel, 12.0f, rgba(0x0A1020, 0.95f));
+        canvas_.fill_rrect(panel, 12.0f, rgba(0x0A1020, 1.0f));
         canvas_.stroke_rrect(panel, 12.0f, rgba(0x7FB4FF, 0.35f), 1.0f);
     }
 
@@ -237,7 +237,7 @@ void AppUi::Impl::draw_splash() {
         // Mask the artwork's static loading bar + "Loading..." and host the live bar.
         const float s = (W_ / isz.width > H_ / isz.height) ? W_ / isz.width : H_ / isz.height;
         CoverMap cm{s, (W_ - isz.width * s) * 0.5f, (H_ - isz.height * s) * 0.5f};
-        panel = cm.rect(380.0f, 716.0f, 1220.0f, 860.0f);
+        panel = cm.rect(380.0f, 726.0f, 1220.0f, 862.0f);
         bar = Rect{panel.l + 18.0f, panel.t + panel.h() * 0.22f, panel.l + 18.0f + (panel.w() - 36.0f) * 0.62f,
                    panel.t + panel.h() * 0.55f};
         load_tx = bar.r + 12.0f;
