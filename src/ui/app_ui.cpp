@@ -100,6 +100,7 @@ bool AppUi::Impl::create(HINSTANCE inst, int show_cmd, std::wstring updated_from
     now_ = mono_now();
     last_frame_ = now_;
     born_ = now_;
+    splash_start_ = now_;
     apply_dwm();
 
     // Startup housekeeping & log.
@@ -118,6 +119,7 @@ bool AppUi::Impl::create(HINSTANCE inst, int show_cmd, std::wstring updated_from
 
     start_scan();
     start_connect();
+    ffg::weather_start_refresh();  // background; never blocks startup
     if (!skip_update_check && cfg_.auto_check_updates && !update_url_.empty()) start_update_check(false);
     next_check_at_ = cfg_.auto_check_updates && !update_url_.empty() ? mono_now() + kAutoCheckSec : 0.0;
     kick();
@@ -560,6 +562,24 @@ void AppUi::Impl::update_timer() {
     now_ = n;
     dt_ = clampf(static_cast<float>(d), 0.001f, 0.05f);
     bool busy = false;
+
+    // Cinematic splash: hold full-screen, then fade into the main UI.  The main
+    // entrance animation (born_) restarts as the fade begins so it plays under it.
+    if (!splash_done_) {
+        busy = true;
+        if (now_ - splash_start_ >= kSplashHoldSec) {
+            if (splash_fade_begin_ <= 0.0) {
+                splash_fade_begin_ = now_;
+                born_ = now_;
+            }
+            splash_fade_ = 1.0f - clampf(static_cast<float>((now_ - splash_fade_begin_) / kSplashFadeSec), 0.0f, 1.0f);
+            if (splash_fade_ <= 0.001f) {
+                splash_fade_ = 0.0f;
+                splash_done_ = true;
+            }
+        }
+    }
+    ffg::weather_maybe_refresh(600.0);
 
     float mt = modal_ != Modal::None ? 1.0f : 0.0f;
     approach(modal_anim_, mt, dt_, 20.0f);

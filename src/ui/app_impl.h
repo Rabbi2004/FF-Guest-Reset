@@ -28,8 +28,13 @@
 #include "core/config.h"
 #include "core/updater.h"
 #include "core/util.h"
+#include "core/weather.h"
 #include "ui/app_ui.h"
 #include "ui/d2d_util.h"
+
+// Cinematic startup splash timing (hold full-screen, then fade into the UI).
+inline constexpr double kSplashHoldSec = 3.0;
+inline constexpr double kSplashFadeSec = 0.8;
 
 #ifndef IDI_APP
 #define IDI_APP 101
@@ -411,6 +416,10 @@ struct AppUi::Impl {
     bool timer_on_ = false;
     double last_frame_ = 0.0, now_ = 0.0;
     double born_ = 0.0;
+    double splash_start_ = 0.0;
+    double splash_fade_begin_ = 0.0;
+    float splash_fade_ = 1.0f;
+    bool splash_done_ = false;
     float dt_ = 0.016f;
 
     // ---- config & data
@@ -629,6 +638,9 @@ struct AppUi::Impl {
     void draw_modal_confirm(const Rect& p);
     void draw_modal_settings(const Rect& p);
     void draw_modal_updates(const Rect& p);
+    void draw_splash();
+    void draw_splash_branding(const ffg::SolarInfo& sun, const ffg::WeatherSnapshot& wx, double hh, float dayl,
+                              float night);
     void draw_toast();
     void state_icon(float cx, float cy, float r, uint32_t tint, const wchar_t* glyph);
 };

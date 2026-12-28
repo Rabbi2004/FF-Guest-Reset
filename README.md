@@ -62,6 +62,13 @@ a verified pre-reset backup system and signed online auto-updates.
   stardust sparks, electric arcs, crystal shimmer) on every button, staggered
   entrance) and a
   DPI-aware (Per-Monitor V2) graphite/amber theme.
+- **Cinematic Rajshahi startup** — a time- and weather-aware welcome screen: the sky
+  follows the real Asia/Dhaka clock and a NOAA solar model for Rajshahi (dawn,
+  morning, midday, afternoon, sunset, evening, night, midnight), while live
+  Open-Meteo observations (fog, dew, cloud, rain, thunderstorm, temperature,
+  visibility, humidity) drive fog banks, rain, stars, moonlight and Padma river
+  reflections.  Observations are cached for offline launches (with a monthly
+  climate fallback) and fetching never delays startup.
 - **Voice confirmation** — when a guest reset completes, the Windows speech engine
   says *“Guest reset done”* out loud.
 

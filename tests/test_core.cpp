@@ -403,9 +403,41 @@ static void test_helpers() {
     CHECK(is_valid_version(current_version()));
 }
 
+#include "core/weather.h"
+static void test_weather_solar() {
+    // Solar model: Rajshahi late-December sunrise ~06:50, sunset ~17:40 local.
+    auto si = ffg::solar_info(2026, 12, 29, 12.0);
+    CHECK(si.sunrise_hour > 5.5 && si.sunrise_hour < 7.5);
+    CHECK(si.sunset_hour > 16.5 && si.sunset_hour < 18.5);
+    CHECK(si.sunset_hour > si.sunrise_hour);
+    CHECK(si.elevation_deg > 30.0 && si.elevation_deg < 60.0);  // winter solar noon
+    CHECK(si.day);
+    auto night = ffg::solar_info(2026, 12, 29, 0.0);
+    CHECK(!night.day);
+    CHECK(night.elevation_deg < -20.0);
+    auto sum = ffg::solar_info(2026, 6, 21, 12.0);
+    CHECK(sum.elevation_deg > 75.0);          // summer sun nearly overhead
+    CHECK(sum.sunset_hour > si.sunset_hour);  // longer day in June
+    // WMO weather-code mapping.
+    CHECK(ffg::sky_kind_for_code(0) == ffg::SkyKind::Clear);
+    CHECK(ffg::sky_kind_for_code(2) == ffg::SkyKind::PartlyCloudy);
+    CHECK(ffg::sky_kind_for_code(45) == ffg::SkyKind::Fog);
+    CHECK(ffg::sky_kind_for_code(63) == ffg::SkyKind::Rain);
+    CHECK(ffg::sky_kind_for_code(95) == ffg::SkyKind::Thunderstorm);
+    // Climate fallback stays plausible when offline.
+    CHECK(ffg::seasonal_default(1, 5.0).temp_c < 20.0);  // cool winter dawn
+    CHECK(ffg::seasonal_default(7, 14.0).kind == ffg::SkyKind::Rain);  // monsoon
+    int y = 0, mo = 0, d = 0;
+    double hh = -1.0;
+    ffg::dhaka_now(y, mo, d, hh);
+    CHECK(hh >= 0.0 && hh < 24.0);
+    CHECK(mo >= 1 && mo <= 12);
+}
+
 int main(int argc, char** argv) {
     std::string data_dir = argc > 1 ? argv[1] : "tests/data";
     test_util_json();
+    test_weather_solar();
     test_versions_urls();
     test_manifest(data_dir);
     test_backup();

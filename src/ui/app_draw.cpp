@@ -106,6 +106,12 @@ void AppUi::Impl::draw_hover_fx(int id, const Rect& rc, float radius, float alph
 // ============================================================================
 void AppUi::Impl::draw_all() {
     regions_.clear();
+    // Cinematic startup: while the splash is fully opaque it is the only thing
+    // drawn (and no hit regions are registered, so clicks are ignored).
+    if (!splash_done_ && splash_fade_ >= 0.999f) {
+        draw_splash();
+        return;
+    }
     draw_background();
     draw_titlebar();
 
@@ -155,6 +161,8 @@ void AppUi::Impl::draw_all() {
         regions_.clear();
         draw_modal();
     }
+    // Splash dissolves over the freshly-entered main UI.
+    if (!splash_done_) draw_splash();
     draw_toast();
 }
 
