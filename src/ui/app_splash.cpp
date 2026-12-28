@@ -357,13 +357,15 @@ void AppUi::Impl::draw_splash_branding(const ffg::SolarInfo& sun, const ffg::Wea
         canvas_.draw_text(title, cx - twd / 2, ty + 2.5f, twd + 4, ts, rgba(0x0A1020, 0.85f));
         canvas_.draw_text(title, cx - twd / 2, ty, twd + 4, ts, rgba(0xF2F6FB));
         canvas_.draw_text(title, cx - twd / 2, ty - 1.0f, twd + 4, ts, rgba(0xFFFFFF, 0.55f));
-        // Gold swoosh under the title.
-        canvas_.draw_arc(cx, ty + 34.0f, twd * 0.62f, 200.0f, 140.0f, rgba(0xEFA22E, 0.9f), 3.0f);
+        // Gold swoosh: a shallow smile hugging the title's baseline.
+        const float R = twd * 1.1f;
+        canvas_.draw_arc(cx, ty + 58.0f - R, R, 60.0f, 60.0f, rgba(0xEFA22E, 0.9f), 3.0f);
+        canvas_.draw_arc(cx, ty + 62.0f - R, R, 66.0f, 48.0f, rgba(0xFFD98A, 0.5f), 1.5f);
     }
 
     // Subtitle.
     {
-        const float sy = ring_cy + ring_r + 84.0f;
+        const float sy = ring_cy + ring_r + 122.0f;
         text_v(canvas_, "A   N E W   E X P E R I E N C E   B E G I N S", cx - 150, sy, 300.0f, 11.0f, 600, "Segoe UI",
                rgba(0xE8EEF6), Align::Center);
         canvas_.draw_line(cx - 190, sy, cx - 158, sy, rgba(0xE8EEF6, 0.6f), 1.0f);
