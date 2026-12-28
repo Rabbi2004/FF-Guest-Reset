@@ -1,0 +1,6 @@
+// Resource script for FF Guest Reset: application icon, manifest, version info.
+// Compiled by build.ps1 with include paths: build\res (generated manifest + version.rc) and resources.
+101 ICON "app.ico"
+1 24 "app.manifest"
+#include "version.rc"
+#include "assets.rc"

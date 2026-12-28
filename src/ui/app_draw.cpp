@@ -1,0 +1,504 @@
+// Main interface drawing: background, title bar, update banner, status row,
+// footer, and the shared button / toggle / toast widgets.
+//
+// Visual language: neutral graphite surfaces, 1px borders, flat fills, a single
+// amber accent used sparingly, and short purposeful transitions on interaction.
+#include "ui/app_impl.h"
+
+#include <cstdio>
+
+#include "core/version.h"
+
+namespace ui {
+
+namespace {
+
+constexpr float kBannerH = 36.0f;
+constexpr float kPadX = 14.0f;
+
+}  // namespace
+
+// ============================================================================
+// Frame orchestration
+// ============================================================================
+void AppUi::Impl::draw_all() {
+    regions_.clear();
+    draw_background();
+    draw_titlebar();
+
+    float bh = kBannerH * clampf(banner_anim_, 0.0f, 1.0f);
+    if (banner_anim_ > 0.004f) draw_banner(bh);
+
+    const float x = kPadX;
+    const float w = W_ - kPadX * 2.0f;
+    float y = kTitleH + bh + 10.0f;
+
+    // Workspace entrance: content below the title bar fades and rises in.
+    const float in_e = intro_ease(now_, born_, 0.02f, 0.38f);
+    const bool animating_in = in_e < 0.999f;
+    D2D1_MATRIX_3X2_F old_tf{};
+    if (animating_in && canvas_.rt()) {
+        canvas_.rt()->GetTransform(&old_tf);
+        D2D1_MATRIX_3X2_F tf = D2D1::Matrix3x2F::Translation(0.0f, (1.0f - in_e) * 8.0f) * old_tf;
+        canvas_.rt()->SetTransform(tf);
+        canvas_.push_layer(Rect{0.0f, kTitleH, W_, H_}, 0.0f, in_e);
+    }
+
+    y += draw_hero(x, y, w) + 8.0f;
+    const float cards_h = 150.0f;
+    y += draw_cards(x, y, w, cards_h) + 8.0f;
+    const float options_h = 46.0f;
+    draw_options(x, y, w, options_h);
+    y += options_h + 8.0f;
+    const float log_bottom = H_ - kFooterH - 8.0f;
+    const float log_h = std::max(84.0f, log_bottom - y);
+    draw_log(x, y, w, log_h);
+
+    if (animating_in && canvas_.rt()) {
+        canvas_.pop_layer();
+        canvas_.rt()->SetTransform(old_tf);
+    }
+
+    draw_footer();
+
+    if (modal_ != Modal::None || modal_anim_ > 0.004f) {
+        regions_.clear();
+        draw_modal();
+    }
+    draw_toast();
+}
+
+void AppUi::Impl::draw_background() {
+    Rect full{0.0f, 0.0f, W_, H_};
+    canvas_.fill_rrect_vgrad(full, 0.0f, rgba(0x111419), rgba(0x0B0D11));
+}
+
+// ============================================================================
+// Title bar
+// ============================================================================
+void AppUi::Impl::draw_titlebar() {
+    Rect bar{0.0f, 0.0f, W_, kTitleH};
+    canvas_.fill_rect(bar, rgba(0x0D0F13));
+    canvas_.draw_line(0.0f, kTitleH - 0.5f, W_, kTitleH - 0.5f, rgba(col::kBorderSoft), 1.0f);
+
+    const float cy = kTitleH * 0.5f;
+
+    // App mark: packaged logo when available, otherwise the flat bolt tile.
+    Rect logo{12.0f, cy - 10.0f, 32.0f, cy + 10.0f};
+    if (!canvas_.draw_png_resource(kResLogoApp, logo)) {
+        Rect mark{12.0f, cy - 9.0f, 30.0f, cy + 9.0f};
+        canvas_.fill_rrect(mark, 5.0f, rgba(col::kGold));
+        canvas_.stroke_rrect(mark, 5.0f, rgba(0xFFFFFF, 0.18f), 1.0f);
+        canvas_.fill_bolt(Rect{mark.l + 4.6f, mark.t + 3.0f, mark.l + 13.6f, mark.b - 3.0f}, rgba(0x1B1303));
+    }
+
+    // Title + version.
+    const float title_w = tw(canvas_, "FF Guest Reset", 12.5f, 600, "Segoe UI");
+    text_v(canvas_, "FF Guest Reset", 38.0f, cy, title_w + 12.0f, 12.5f, 600, "Segoe UI", rgba(col::kText));
+    text_v(canvas_, std::string("v") + current_version(), 38.0f + title_w + 8.0f, cy + 0.5f, 80.0f, 10.0f, 400, "Segoe UI",
+           rgba(col::kMuted));
+
+    // Window buttons.
+    struct TBtn {
+        int id;
+        int slot;
+        const wchar_t* glyph;
+        bool close;
+    };
+    const TBtn btns[3] = {
+        {ID_TITLE_MIN, 0, L"\uE921", false},
+        {ID_TITLE_MAX, 1, IsZoomed(hwnd_) ? L"\uE923" : L"\uE922", false},
+        {ID_TITLE_CLOSE, 2, L"\uE8BB", true},
+    };
+    for (const auto& b : btns) {
+        Rect rc = title_btn_rect(b.slot, W_);
+        float hv = hover_val(b.id);
+        float pv = press_val(b.id);
+        D2D1_COLOR_F bg = b.close ? rgba(0xE5484D, 0.96f * hv) : rgba(0xFFFFFF, 0.08f * hv);
+        if (pv > 0.01f) bg = b.close ? rgba(0xC93B40, 0.98f) : rgba(0xFFFFFF, 0.13f * std::max(hv, 0.55f));
+        canvas_.fill_rrect(rc, 6.0f, bg);
+        D2D1_COLOR_F gc = b.close ? mix(rgba(col::kTextSoft), rgba(0xFFFFFF), hv)
+                                  : mix(rgba(col::kMuted), rgba(col::kText), hv);
+        canvas_.draw_glyph(b.glyph, rc, gc, 9.5f);
+        regions_.push_back({b.id, rc});
+    }
+}
+
+// ============================================================================
+// Update banner (slides open below the title bar)
+// ============================================================================
+void AppUi::Impl::draw_banner(float h) {
+    float e = ease_out_cubic(clampf(banner_anim_, 0.0f, 1.0f));
+    float slide = (1.0f - e) * 6.0f;
+    canvas_.push_axis_clip(Rect{0.0f, kTitleH, W_, kTitleH + h});
+
+    Rect base{0.0f, kTitleH, W_, kTitleH + kBannerH};
+    canvas_.fill_rect(base, rgba(0x171A1F));
+    canvas_.fill_rect(Rect{0.0f, kTitleH, 2.0f, kTitleH + kBannerH}, rgba(col::kGold, 0.95f * e));
+    canvas_.draw_line(0.0f, kTitleH + kBannerH - 0.5f, W_, kTitleH + kBannerH - 0.5f, rgba(col::kBorderSoft), 1.0f);
+
+    float cy = kTitleH + kBannerH * 0.5f + slide;
+    auto A = [e](uint32_t c, float a) { return rgba(c, a * e); };
+    auto AC = [e](const D2D1_COLOR_F& c, float a) { return fade(c, a * e); };
+
+    // Left icon: the update logo (or app logo) when packaged, else a glyph.
+    {
+        Rect logo_rc{12.0f, cy - 10.0f, 32.0f, cy + 10.0f};
+        if (!canvas_.draw_png_resource(kResLogoUpdate, logo_rc, 0.0f, e) &&
+            !canvas_.draw_png_resource(kResLogoApp, logo_rc, 0.0f, e)) {
+            float ix = 14.0f;
+            canvas_.draw_glyph(L"\uE896", Rect{ix, cy - 8.5f, ix + 17.0f, cy + 8.5f}, A(col::kGold, 1.0f), 10.0f);
+        }
+    }
+
+    // Right buttons.
+    float rx = W_ - 12.0f;
+    bool btn_ok = e > 0.9f;
+    struct BBtn {
+        int id;
+        Rect rc;
+        std::string label;
+        bool primary;
+    };
+    std::string t_install = "Install update";
+    std::string t_later = "Later";
+    float iw = tw(canvas_, t_install, 11.0f, 600, "Segoe UI") + 22.0f;
+    float lw = tw(canvas_, t_later, 11.0f, 600, "Segoe UI") + 18.0f;
+    BBtn b2{ID_BANNER_INSTALL, {rx - iw, cy - 12.0f, rx, cy + 12.0f}, t_install, true};
+    BBtn b1{ID_BANNER_LATER, {b2.rc.l - 6.0f - lw, cy - 12.0f, b2.rc.l - 6.0f, cy + 12.0f}, t_later, false};
+    for (const auto& b : {b1, b2}) {
+        float hv = btn_ok ? hover_val(b.id) : 0.0f;
+        float pv = btn_ok ? press_val(b.id) : 0.0f;
+        if (b.primary) {
+            D2D1_COLOR_F bg = mix(rgba(col::kGold), rgba(0xFFFFFF), 0.12f * hv);
+            if (pv > 0.01f) bg = mix(bg, rgba(0x000000), 0.08f * pv);
+            canvas_.fill_rrect(b.rc, 6.0f, AC(bg, 1.0f));
+            text_v(canvas_, b.label, b.rc.l, b.rc.cy(), b.rc.w(), 11.0f, 600, "Segoe UI", A(0x1B1303, 1.0f), Align::Center);
+        } else {
+            canvas_.fill_rrect(b.rc, 6.0f, A(0xFFFFFF, 0.06f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+            text_v(canvas_, b.label, b.rc.l, b.rc.cy(), b.rc.w(), 11.0f, 600, "Segoe UI",
+                   AC(mix(rgba(col::kMuted), rgba(col::kText), hv), 1.0f), Align::Center);
+        }
+        if (btn_ok) regions_.push_back({b.id, b.rc});
+    }
+
+    // Text block.
+    float tx = 38.0f;
+    float max_x = b1.rc.l - 12.0f;
+    std::string title = "Update v" + upd_info_.version + " is available";
+    float tw_title = tw(canvas_, title, 11.5f, 600, "Segoe UI");
+    float meta_x = tx + tw_title + 10.0f;
+    std::string meta = "Installed v" + std::string(current_version()) + "  ·  " + format_bytes(upd_info_.size) +
+                       "  ·  Signed release";
+    if (meta_x + tw(canvas_, meta, 10.8f, 400, "Segoe UI") > max_x) meta.clear();
+    if (tx + tw_title > max_x) {
+        text_v(canvas_, "Update available", tx, cy, max_x - tx, 11.5f, 600, "Segoe UI", A(col::kText, 1.0f));
+    } else {
+        text_v(canvas_, title, tx, cy, tw_title + 8.0f, 11.5f, 600, "Segoe UI", A(col::kText, 1.0f));
+        if (!meta.empty())
+            text_v(canvas_, meta, meta_x, cy, max_x - meta_x, 10.8f, 400, "Segoe UI", A(col::kMuted, 1.0f));
+    }
+
+    canvas_.pop_axis_clip();
+}
+
+// ============================================================================
+// Status row: emulator state, locked Android ID and Refresh
+// ============================================================================
+float AppUi::Impl::draw_hero(float x, float y, float w) {
+    const float row_h = 28.0f;
+    const float cy = y + row_h * 0.5f;
+    const float r = x + w;
+
+    // ---- Right: Refresh button.
+    const bool connecting = dev_.connecting;
+    const float font = 11.5f;
+    const char* rlabel = connecting ? "Connecting" : "Refresh";
+    float rw = 10.0f + 14.0f + 6.0f + tw(canvas_, rlabel, font, 600, "Segoe UI") + 10.0f;
+    Rect refresh_rc{r - rw, y, r, y + row_h};
+    draw_button(ID_REFRESH, refresh_rc, rlabel, BtnKind::Secondary, connecting ? nullptr : L"\uE72C",
+                !connecting && busy_idx_ < 0, 7.0f, font, false, connecting);
+
+    // ---- Android ID (stays identical across every reset).
+    std::string aid = dev_.android_id.empty() ? std::string("—") : to_lower(trim(dev_.android_id));
+    if (aid.size() > 18) aid = ellipsize_middle(aid, 18);
+    const float asz = 11.0f;
+    const float aw = tw(canvas_, aid, asz, 400, "Consolas");
+    const char* alabel = "Android ID";
+    const float alw = tw(canvas_, alabel, 11.0f, 400, "Segoe UI");
+    const float chip_w = 13.0f + 5.0f + alw + 8.0f + aw + 2.0f;
+    const float chip_r = refresh_rc.l - 10.0f;
+    float ax = chip_r - chip_w;
+    canvas_.draw_glyph(L"\uE72E", Rect{ax, cy - 7.5f, ax + 13.0f, cy + 7.5f}, rgba(col::kMuted), 9.5f);
+    ax += 13.0f + 5.0f;
+    text_v(canvas_, alabel, ax, cy, alw + 6.0f, 11.0f, 400, "Segoe UI", rgba(col::kMuted));
+    ax += alw + 8.0f;
+    text_v(canvas_, aid, ax, cy, aw + 6.0f, asz, 400, "Consolas", rgba(col::kTextSoft));
+
+    // ---- Left: emulator status line.
+    std::string main_txt = connecting ? "Connecting…" : (dev_.connected ? "Emulator connected" : "Not connected");
+    std::string suffix;
+    if (dev_.connected && !connecting) {
+        suffix = (dev_.serial.empty() ? std::string("device") : dev_.serial);
+        if (!dev_.su.empty()) suffix += " · rooted";
+    } else if (!connecting) {
+        suffix = "start the emulator, then refresh";
+    }
+    const float main_w = tw(canvas_, main_txt, 12.0f, 600, "Segoe UI");
+    const float dot_x = x + 4.0f;
+    if (connecting) {
+        float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 5.5f);
+        canvas_.fill_circle(dot_x, cy, 3.0f + 2.5f * pulse, rgba(col::kGold, 0.22f * (1.0f - pulse)));
+        canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kGold));
+    } else if (dev_.connected) {
+        canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kGreen));
+    } else {
+        canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kRed));
+    }
+    const float tx = x + 13.0f;
+    text_v(canvas_, main_txt, tx, cy, main_w + 4.0f, 12.0f, 600, "Segoe UI", rgba(col::kText));
+    if (!suffix.empty()) {
+        const float sx = tx + main_w + 7.0f;
+        const float sw = (chip_r - chip_w - 10.0f) - sx;
+        if (sw > 16.0f) {
+            TextStyle st = mk(11.0f, 400, "Segoe UI");
+            std::string sf = canvas_.measure_text_width(suffix, st) > sw ? fit_middle(canvas_, suffix, sw, st) : suffix;
+            text_v(canvas_, sf, sx, cy, sw + 2.0f, 11.0f, 400, "Segoe UI", rgba(col::kMuted));
+        }
+    }
+    return row_h;
+}
+
+// ============================================================================
+// Shared widgets
+// ============================================================================
+bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label, BtnKind kind, const wchar_t* glyph,
+                              bool enabled, float radius, float font, bool bolt, bool spinner) {
+    const bool live = enabled || spinner;
+    const float hv = (enabled && !spinner) ? hover_val(id) : 0.0f;
+    const float pv = (enabled && !spinner) ? press_val(id) : 0.0f;
+    Rect rc = rcIn.offset(0.0f, pv * 0.5f);
+
+    bool filled = false, bordered = false;
+    D2D1_COLOR_F c_bg{}, c_border{}, c_text{};
+    int weight = 600;
+
+    switch (kind) {
+        case BtnKind::PrimaryGold:
+            filled = true;
+            c_bg = rgba(col::kGold);
+            c_text = rgba(0x1B1303);
+            break;
+        case BtnKind::PrimaryRed:
+            filled = true;
+            c_bg = rgba(col::kRed);
+            c_text = rgba(0xFFFFFF);
+            break;
+        case BtnKind::PrimaryBlue:
+            filled = true;
+            c_bg = rgba(0x3F7FE0);
+            c_text = rgba(0xFFFFFF);
+            break;
+        case BtnKind::Secondary:
+            bordered = true;
+            c_bg = mix(rgba(0x1C2129), rgba(0x242A34), hv);
+            c_border = mix(rgba(col::kBorder), rgba(col::kBorderHi), hv);
+            c_text = mix(rgba(col::kTextSoft), rgba(col::kText), hv);
+            break;
+        case BtnKind::SecondaryGold:
+            bordered = true;
+            c_bg = rgba(col::kGold, 0.10f + 0.08f * hv);
+            c_border = rgba(col::kGold, 0.34f + 0.26f * hv);
+            c_text = rgba(col::kGoldHi);
+            break;
+        case BtnKind::Ghost:
+            c_bg = rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f));
+            c_text = mix(rgba(col::kMuted), rgba(col::kText), hv);
+            break;
+        case BtnKind::DangerGhost:
+            c_bg = rgba(col::kError, 0.13f * hv);
+            c_text = mix(rgba(col::kMuted), rgba(0xE57A7E), hv);
+            break;
+    }
+
+    if (!live) {
+        filled = false;
+        bordered = true;
+        c_bg = rgba(0x1A1E25, 0.92f);
+        c_border = rgba(col::kBorderSoft);
+        c_text = rgba(0x5A6372);
+    }
+
+    if (filled) {
+        D2D1_COLOR_F bgc = c_bg;
+        bgc = mix(bgc, rgba(0xFFFFFF), 0.10f * hv);
+        if (pv > 0.01f) bgc = mix(bgc, rgba(0x000000), 0.08f * pv);
+        canvas_.fill_rrect(rc, radius, bgc);
+    } else {
+        canvas_.fill_rrect(rc, radius, c_bg);
+        if (bordered) canvas_.stroke_rrect(rc, radius, c_border, 1.0f);
+    }
+
+    // Content: [spinner | bolt | glyph] + label, centred.
+    const float icon_w = spinner ? 15.0f : (bolt ? 14.0f : (glyph ? 15.0f : 0.0f));
+    const float gap = icon_w > 0.0f ? 7.0f : 0.0f;
+    const float lw = tw(canvas_, label, font, weight, "Segoe UI");
+    const float total = icon_w + gap + lw;
+    const float sx = rc.cx() - total * 0.5f;
+    const float cy = rc.cy();
+
+    if (spinner) {
+        canvas_.draw_spinner(sx + 7.5f, cy, 5.5f, static_cast<float>(std::fmod(now_ * 300.0, 360.0)),
+                             fade(c_text, 0.3f), c_text, 1.8f);
+    } else if (bolt && icon_w > 0) {
+        canvas_.fill_bolt(Rect{sx + 0.5f, cy - 7.0f, sx + 13.5f, cy + 7.0f}, c_text);
+    } else if (glyph && icon_w > 0) {
+        canvas_.draw_glyph(glyph, Rect{sx, cy - 8.0f, sx + 15.0f, cy + 8.0f}, c_text, 10.0f);
+    }
+    text_v(canvas_, label, sx + icon_w + gap, cy - 0.5f, lw + 24.0f, font, weight, "Segoe UI", c_text);
+
+    if (enabled && !spinner) regions_.push_back({id, rc});
+    return enabled && !spinner;
+}
+
+void AppUi::Impl::draw_toggle(int id, float x, float cy, bool on, uint32_t accent) {
+    float t = clampf(toggle_val(id, on), 0.0f, 1.0f);
+    float hv = hover_val(id);
+    const float w = 38.0f, h = 22.0f;
+    Rect tr{x, cy - h * 0.5f, x + w, cy + h * 0.5f};
+    float kx = x + 11.0f + t * (w - 22.0f);
+
+    D2D1_COLOR_F track = mix(rgba(0x2B323D), rgba(accent, 0.95f), t);
+    track = mix(track, rgba(0xFFFFFF), 0.08f * hv);
+    canvas_.fill_rrect(tr, h * 0.5f, track);
+    canvas_.stroke_rrect(tr, h * 0.5f, rgba(0xFFFFFF, 0.08f + 0.06f * hv), 1.0f);
+
+    canvas_.fill_circle(kx, cy + 0.8f, 8.3f, rgba(0x000000, 0.30f));
+    canvas_.fill_circle(kx, cy, 8.3f, rgba(0xF4F6F9));
+}
+
+void AppUi::Impl::draw_toast() {
+    if (!toast_.active && toast_.anim < 0.01f) return;
+    float e = clampf(toast_.anim, 0.0f, 1.0f);
+    float ew = ease_out_cubic(e);
+    float a = e;
+    uint32_t tint = toast_tint(toast_.kind);
+    std::string text = ellipsize_end(toast_.text, 110);
+    TextStyle ts = mk(11.8f, 600, "Segoe UI");
+    float text_w = std::min(canvas_.measure_text_width(text, ts), W_ - 150.0f);
+    const float h = 34.0f;
+    const float w = 12.0f + 16.0f + 9.0f + text_w + 16.0f;
+    const float cx = W_ * 0.5f;
+    const float top = H_ - kFooterH - 14.0f - h + (1.0f - ew) * 12.0f;
+    Rect pill{cx - w * 0.5f, top, cx + w * 0.5f, top + h};
+
+    canvas_.fill_rrect(pill.offset(0.0f, 4.0f), 8.0f, rgba(0x000000, 0.28f * a));
+    canvas_.fill_rrect(pill, 8.0f, rgba(0x1E232B, 0.98f * a));
+    canvas_.stroke_rrect(pill, 8.0f, rgba(col::kBorderHi, 0.9f * a), 1.0f);
+
+    const float icy = pill.cy();
+    canvas_.draw_glyph(toast_glyph(toast_.kind), Rect{pill.l + 12.0f, icy - 8.0f, pill.l + 28.0f, icy + 8.0f},
+                       rgba(tint, a), 10.5f);
+    text_v(canvas_, text, pill.l + 37.0f, icy - 0.5f, pill.w() - 48.0f, 11.8f, 600, "Segoe UI",
+           rgba(col::kText, a));
+}
+
+// ============================================================================
+// Footer
+// ============================================================================
+void AppUi::Impl::draw_footer() {
+    float top = H_ - kFooterH;
+    Rect bar{0.0f, top, W_, H_};
+    canvas_.fill_rect(bar, rgba(0x0D0F13));
+    canvas_.draw_line(0.0f, top + 0.5f, W_, top + 0.5f, rgba(col::kBorderSoft), 1.0f);
+    const float cy = top + kFooterH * 0.5f;
+
+    // ---- Right cluster: version, settings, updates.
+    float rx = W_ - 12.0f;
+    std::string ver = std::string("v") + current_version();
+    float vw = tw(canvas_, ver, 10.0f, 400, "Consolas");
+    text_v(canvas_, ver, rx - vw, cy, vw + 4.0f, 10.0f, 400, "Consolas", rgba(col::kDim));
+    rx -= vw + 8.0f;
+
+    Rect gear{rx - 28.0f, cy - 13.0f, rx, cy + 13.0f};
+    {
+        float hv = hover_val(ID_SETTINGS);
+        float pv = press_val(ID_SETTINGS);
+        canvas_.fill_rrect(gear, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        canvas_.draw_glyph(L"\uE713", gear, mix(rgba(col::kMuted), rgba(col::kText), hv), 11.0f);
+        regions_.push_back({ID_SETTINGS, gear});
+    }
+    rx = gear.l - 6.0f;
+
+    std::string ulabel;
+    BtnKind uk = BtnKind::Ghost;
+    bool ubolt = false, uspin = false, uenabled = true;
+    if (upd_state_ == UpdState::Checking) {
+        ulabel = "Checking…";
+        uspin = true;
+        uenabled = false;
+    } else if (upd_state_ == UpdState::Available && update_available_) {
+        ulabel = "Update available";
+        uk = BtnKind::SecondaryGold;
+        ubolt = true;
+    } else {
+        ulabel = "Check for updates";
+    }
+    const float ufont = 11.0f;
+    const float uw = 9.0f + 14.0f + 6.0f + tw(canvas_, ulabel, ufont, 600, "Segoe UI") + 9.0f;
+    Rect urc{rx - uw, cy - 13.0f, rx, cy + 13.0f};
+    draw_button(ID_CHECK_UPDATES, urc, ulabel, uk, ubolt ? nullptr : L"\uE896", uenabled, 6.0f, ufont, ubolt, uspin);
+    rx = urc.l - 4.0f;
+
+    // ---- Left cluster: backup folder link.
+    Rect chip{6.0f, cy - 13.0f, rx - 2.0f, cy + 13.0f};
+    if (chip.w() < 120.0f) chip.r = chip.l + 120.0f;
+    float hv = hover_val(ID_BACKUP_FOLDER);
+    float pv = press_val(ID_BACKUP_FOLDER);
+    canvas_.fill_rrect(chip, 6.0f, rgba(0xFFFFFF, 0.065f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+
+    float x = chip.l + 8.0f;
+    canvas_.draw_glyph(L"\uE8B7", Rect{x, cy - 8.0f, x + 15.0f, cy + 8.0f},
+                       mix(rgba(col::kMuted), rgba(col::kText), hv), 10.5f);
+    x += 15.0f + 6.0f;
+    const char* btxt = "Backups";
+    float bw = tw(canvas_, btxt, 11.3f, 600, "Segoe UI");
+    text_v(canvas_, btxt, x, cy, bw + 6.0f, 11.3f, 600, "Segoe UI", mix(rgba(col::kTextSoft), rgba(col::kText), hv));
+    x += bw + 7.0f;
+
+    int n_ver = 0, n_legacy = 0;
+    for (const auto& b : backups_) {
+        if (b.legacy)
+            ++n_legacy;
+        else if (b.verified)
+            ++n_ver;
+        else
+            ++n_legacy;
+    }
+    std::string ctxt;
+    uint32_t ccol = col::kMuted;
+    if (backup_scanning_) {
+        ctxt = "Scanning…";
+    } else if (backups_.empty()) {
+        ctxt = "no backups yet";
+    } else if (n_ver > 0) {
+        ctxt = std::to_string(n_ver) + " verified";
+        if (n_legacy > 0) ctxt += " · " + std::to_string(n_legacy) + " legacy";
+        ccol = col::kMuted;
+    } else {
+        ctxt = std::to_string(n_legacy) + " legacy";
+    }
+    float cw = tw(canvas_, ctxt, 10.8f, 400, "Segoe UI");
+    text_v(canvas_, ctxt, x, cy, cw + 6.0f, 10.8f, 400, "Segoe UI", rgba(ccol));
+    x += cw + 10.0f;
+
+    float path_w = (chip.r - 10.0f) - x;
+    if (path_w > 44.0f) {
+        TextStyle pst = mk(10.0f, 400, "Consolas");
+        std::string p = fit_middle(canvas_, path_utf8(backup_dir_), path_w, pst);
+        text_v(canvas_, p, x, cy, path_w + 4.0f, 10.0f, 400, "Consolas", rgba(col::kDim));
+    }
+    regions_.push_back({ID_BACKUP_FOLDER, chip});
+}
+
+}  // namespace ui

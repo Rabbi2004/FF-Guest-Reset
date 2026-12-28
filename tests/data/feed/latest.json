@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "version": "1.1.0",
+  "published": "2026-12-27T00:00:00Z",
+  "notes": "Test release notes\n- line two\nUnicode check: café ✓",
+  "url": "https://updates.example.com/ffgr/FF-Guest-Reset-1.1.0.exe",
+  "sha256": "74228703d2d0dcf060d50f1046edb9d7273d901e50b728afd50a4d42be752674",
+  "size": 16,
+  "min_version": "",
+  "signature": "MEUCIHDE69jQ8uWa/G8nxQTICcBPuThWc1M2Ia55HfTTuRI1AiEA1KPyD5Z4iahZtHatpN87793Avsxdt72wpvx457HOeJ0="
+}

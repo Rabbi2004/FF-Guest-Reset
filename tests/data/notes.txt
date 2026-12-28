@@ -1,0 +1,3 @@
+Test release notes
+- line two
+Unicode check: café ✓

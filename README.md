@@ -1,0 +1,533 @@
+# FF Guest Reset
+
+A native Windows desktop tool that resets the **guest account** of **Free Fire MAX**
+(`com.dts.freefiremax`) and **Free Fire** (`com.dts.freefireth`) running in
+MSI App Player / BlueStacks, so the game creates a **fresh guest ID**.
+
+It is a selective reset: installed game files, maps and downloaded resources are
+**not** deleted — only the guest login data and cached account keys are removed.
+
+The application is written in **C++20** (Win32 + Direct2D + DirectWrite, no runtime
+dependencies) and ships as a single signed-release EXE with a modern dark interface,
+a verified pre-reset backup system and signed online auto-updates.
+
+---
+
+## Features
+
+- **Free Fire MAX and Free Fire side by side** — each has its own Reset button,
+  current guest ID, install status and version. A game that is not installed is
+  shown as *Not installed* and cannot be reset.
+- **Verified backup before every reset** — guest data is exported, hashed and
+  re-verified before anything on the device is touched. If the backup cannot be
+  written or verified, the reset is cancelled and nothing is changed.
+- **Unique, self-describing backup folders** — named after package, guest ID and
+  timestamp. Existing backups are never overwritten.
+- **Complete selective reset** — stops the game, clears MSDK guest prefs, removes the
+  Garena account from Android's AccountManager, restarts the framework and (optionally)
+  reopens the game and detects the new guest ID.
+- **Android ID is never changed** — every reset keeps the emulator's Android ID
+  untouched (shown in the header as *Android ID kept*). Some emulators regenerate the
+  Android ID when the framework restarts; the reset compares it afterwards and writes
+  the original value back, so only the guest identity is replaced.
+- **Options** — *Auto-open game after reset* and *Rotate advertising ID (GAID)*
+  (off by default).
+- **Activity log** — timestamped, colour-coded, smoothly scrollable, with Copy and
+  Clear.
+- **Signed online updates** — checks an embedded default feed URL (e.g. GitHub
+  Releases) for a newer *ECDSA P-256 signed* manifest, shows release notes, downloads
+  over HTTPS and installs after verifying size, SHA-256 and signature. Settings, logs
+  and guest backups are kept.
+- **Custom logos** — drop PNG files into `resources\` to brand the EXE icon, title bar,
+  both game cards and the update banner / update dialog (drawn artwork is used as a
+  fallback when a file is absent).
+- **Settings** — backup folder (browse / open), update feed URL, update and reset
+  behaviour; stored in `%APPDATA%\FFGuestReset\config.json`.
+- **Compact desktop UI** — custom borderless window (720×540, resizable, minimum
+  660×500), animated entrance, hover and press states, one-frame status header and
+  DPI-aware (Per-Monitor V2) graphite/amber theme.
+
+---
+
+## Requirements
+
+- Windows 10 or 11, 64-bit.
+- MSI App Player / BlueStacks 5 (other emulators may work if `adb` is found).
+- **Root access enabled** in the emulator: *Settings → Advanced → Root access*.
+- Free Fire MAX and/or Free Fire installed in the emulator.
+- Administrator rights — the release EXE requests elevation via UAC
+  (`requireAdministrator` manifest).
+- Internet access only for online update checks.
+
+---
+
+## How to use
+
+1. Start MSI App Player / BlueStacks and let it finish booting. Launching the game
+   once is recommended.
+2. Run **`FF Guest Reset.exe`** and accept the UAC prompt.
+3. The app connects automatically. The status pill at the top left shows
+   `Emulator connected · emulator-5554 · rooted`; the chip next to it shows the
+   emulator's locked `Android ID kept · <id>`, and the cards show each game's
+   install state, version and current guest ID. Press **Refresh** (or **F5**) to
+   reconnect at any time.
+4. Optionally adjust the two options:
+   - **Auto-open game after reset** — launches the game afterwards and watches for
+     the new guest ID (up to 150 seconds).
+   - **Rotate advertising ID (GAID)** — optional (off by default). Generates a new
+     Google Advertising ID on every reset. The Android ID is never changed by a reset.
+5. Click **Reset Guest ID** on the Free Fire MAX or Free Fire card.
+   A confirmation dialog lists exactly what will happen, including the current
+   guest ID.
+6. Press **Back up & Reset**. The app then automatically:
+   1. **Backs up and verifies** the guest data into the Backup folder (see
+      [Backups](#backups)). If this fails the reset stops here — nothing is changed.
+   2. Force-stops the game (game files and downloaded data stay intact).
+   3. Removes the Garena MSDK guest preferences (`com.garena.msdk.*` prefs) and the
+      shared-storage guest copy (`/sdcard/com.garena.msdk/guest*.dat`).
+   4. Removes the cached account keys from the game's player prefs
+      (`OpenID`, `RNM_FIREBASE_USER_ID`, `AND_DEV_ID_0`).
+   5. Removes the saved Garena account for that game from Android's **AccountManager**
+      and restarts the Android framework (~20–40 s). The Garena account of the other
+      game and any Google accounts are left untouched.
+   6. **Protects the Android ID:** right after the framework restart it is read again;
+      if the emulator regenerated it, the original value is written back and verified
+      (log: `Android ID restored: <id>`).
+   7. Rotates the Google Advertising ID (GAID) only if enabled; otherwise the step is
+      skipped. The log confirms with `Android ID kept unchanged: <id>`.
+   8. Reopens the game and waits for the new guest ID (if enabled).
+7. On the game's login screen tap **Guest** (if the game has not logged in by
+   itself). The card and the log then show the new ID, e.g.
+   `Free Fire MAX: new guest ID created → 8625834874`.
+
+### Notes and limitations
+
+- **Game files are kept.** Only guest login data and cached account keys are removed.
+- **Android ID is kept; only the GAID can change** — the emulator's Android ID stays
+  identical across resets. The advertising ID is emulator-wide, so other apps in
+  the same emulator see the new GAID too.
+- **The same guest ID can come back** if Garena's server still maps the device to the
+  old guest. Tap **Reset Guest ID** again (or use a fresh emulator instance). The
+  server makes the final decision; a new ID is not guaranteed on every attempt.
+- If the new-guest watcher times out, log in as Guest in the game manually; the app
+  keeps working normally and Refresh picks up the new ID.
+- Use this tool only on your own emulator/device. You are responsible for complying
+  with Garena's Terms of Service.
+
+---
+
+## Backups
+
+Backups are written **before** any change on the device, into the configured Backup
+folder (default: `%USERPROFILE%\FF_Guest_Reset_Backups`, click the **Backups** chip in
+the footer to open it).
+
+### Folder layout
+
+```
+<Backup folder>\
+  com.dts.freefiremax_8621570961_20261227-223214\
+    info.json               guest UID, password, OpenID (also readable by the old Python build)
+    shared_prefs.tar.gz     all shared_prefs XML files captured before the reset
+    garena_ext\             /data/data/<pkg>/files/garena_ext\guest*.dat (if present)
+    garena_accounts.txt     dump of the AccountManager rows removed for this game
+    backup_manifest.json    schema 2 manifest: package, IDs, file list with sizes + SHA-256
+    manifest.sha256         SHA-256 of backup_manifest.json
+```
+
+- Folder name: `<package>_<guest_uid|noguest>_<YYYYMMDD>-<HHMMSS>` with a numeric
+  suffix if a folder with that second already exists — nothing is ever overwritten.
+- **Verification:** right after writing, every listed file is re-hashed and checked
+  for size; `shared_prefs.tar.gz` must be a gzip archive and `info.json` must parse
+  and match the manifest. Only then does the reset proceed.
+- **Failure handling:** if the folder cannot be created, a file is missing, a hash or
+  size differs, the manifest cannot be written, or the archive is invalid, the
+  partially written folder is deleted and the reset is cancelled with an error in the
+  log and a red toast — the device is not touched.
+- The footer chip shows `N verified` (plus `· M legacy` when old backups exist). The
+  folder is scanned at startup and rescanned after every reset; corrupted/incomplete
+  backup folders are not counted.
+- Backups written by the earlier Python version (folders with `info.json` only) are
+  detected as *legacy* and kept.
+
+### Restoring a backup manually (if ever needed)
+
+1. Force-stop the game and close it.
+2. As root, extract `shared_prefs.tar.gz` and copy the XML files back to
+   `/data/data/<package>/shared_prefs/`, then fix ownership
+   (`chown <uid>:<uid> *`; the original owner is `u0_a58` for Free Fire MAX).
+3. If `garena_ext\guest*.dat` was backed up, copy it back to
+   `/data/data/<package>/files/garena_ext/` and also to `/sdcard/com.garena.msdk/`
+   (the shared copy removed during reset is identical and kept under `garena_ext\`).
+4. The Garena AccountManager row is not restored automatically; keep the guest UID
+   and password from `info.json` for manual login or account transfer.
+
+---
+
+## Settings
+
+Open with the gear button in the footer. **Save changes** validates and writes the
+configuration; **Cancel** / **Esc** discards edits.
+
+| Setting | Meaning |
+| --- | --- |
+| Backup folder | Where verified backups are stored. Use **Browse…** to pick another folder or **Open folder** to open it in Explorer. |
+| Update feed URL | `https://…` address of the signed `latest.json` manifest. Defaults to the URL embedded at build time (e.g. GitHub Releases). Uncheck *Check for updates at startup* to stop automatic checks, or set `FFGR_UPDATE_URL` empty to disable checks entirely. Plain `http://` is accepted only for `127.0.0.1` / `localhost` test servers. |
+| Check for updates at startup | Automatic silent check when the app starts. |
+| Open the game and wait for the new guest ID after reset | Same as the *Auto-open* toggle on the main screen. |
+| Rotate advertising ID (GAID) — Android ID stays unchanged | Same as the *Rotate advertising ID (GAID)* toggle on the main screen. The Android ID is never changed. |
+
+The URL field supports typing, Home/End/arrows, Backspace/Delete, and
+**Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V**. Press **Enter** to save, **Esc** to cancel.
+
+Configuration file: `%APPDATA%\FFGuestReset\config.json`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `backup_dir` | `%USERPROFILE%\FF_Guest_Reset_Backups` | Backup folder path. |
+| `update_url` | build default (`FFGR_DEFAULT_UPDATE_URL`) | Signed manifest URL. Empty saved value falls back to the build-time default. |
+| `auto_check_updates` | `true` | Check for updates at startup. |
+| `auto_open_game` | `true` | Open the game and watch for the new guest ID. |
+| `rotate_gaid` | `false` | Optional: rotate the Google Advertising ID (GAID) on reset. The Android ID is never changed. Configs older than v4 are migrated with rotation forced off. |
+| `config_version` | `4` | Config format version (written on save). Older configs keep the new default window size once. |
+| `dismissed_updates` | `[]` | Versions hidden with the banner's *Later* button. |
+| `window_width`, `window_height` | `720`, `540` | Restored window size (range 660–6000 × 500–4000). |
+
+---
+
+## Online updates
+
+### What the app does
+
+1. Checks the configured feed URL (automatically at start when enabled, or via
+   **Check for updates** in the footer, **Check again** / **Retry** inside the dialog).
+2. Downloads `latest.json` (max 2 MB) over HTTPS (WinHTTP, TLS 1.2/1.3) and verifies
+   the **ECDSA P-256 signature** against the public key pinned in
+   `src/core/update_pubkey.h`. Anything not signed by the matching release key is
+   rejected before any version comparison.
+3. Compares versions numerically. If newer, a banner appears
+   (`Update vX.Y.Z is available · Installed vA.B.C · size · Signed release`) with
+   **Later** and **Install update**, the footer button changes to *Update available*,
+   and a toast + log entry are shown.
+4. The update dialog shows *Installed* vs *Latest*, the release notes, and the
+   **Install update** button. On failure the reason stays visible in a red strip.
+5. Download: the artifact URL in the manifest must also be `https://` (or loopback
+   for tests), the size must match the signed manifest (and HTTP `Content-Length`
+   when sent), and the SHA-256 is computed while streaming to `<updates>\<version>\…part`.
+   Before installing: size and SHA-256 must match and the file must start with `MZ`.
+   On any mismatch the partial file is removed and the app stays on the current version.
+6. Install: the running EXE is copied to `%LOCALAPPDATA%\FFGuestReset\updates\updater.exe`
+   and started in helper mode
+   (`--apply-update <staged> <target> <pid> <sha256> <newversion> <oldversion>`).
+   The app closes; the helper waits for it to exit, re-hashes the downloaded file,
+   copies it next to the target as `<target>.update-new`, re-hashes that copy, and
+   atomically replaces the target EXE (with retries if a scanner briefly locks it).
+   It then relaunches the new version with `--updated-from <oldversion>` (the new
+   window logs `Updated to vX from vY. Settings and guest backups were kept.` and
+   shows a confirmation toast). The staged download is deleted; stale update folders
+   and helper copies are cleaned up on the next start.
+7. **User data is never touched by updates**: `config.json`, the Backup folder,
+   logs and settings live outside the install directory and are only read by the
+   new version. If anything fails, the existing EXE and all data are left untouched.
+
+Details are logged to `%LOCALAPPDATA%\FFGuestReset\update.log`.
+
+### Manifest format (`latest.json`)
+
+```json
+{
+  "schema": 1,
+  "version": "1.1.0",
+  "published": "2026-12-27T16:37:12Z",
+  "notes": "What's new …",
+  "url": "https://example.com/ffgr/FF-Guest-Reset-1.1.0.exe",
+  "sha256": "<lowercase hex sha256 of the EXE>",
+  "size": 4529186,
+  "min_version": "",
+  "signature": "<base64 ECDSA P-256 / SHA-256 DER signature>"
+}
+```
+
+The signature covers this UTF-8 payload (fields joined with `\n`, no trailing newline):
+
+```
+ffgr-update-v1
+<version>
+<published>
+<sha256>
+<size>
+<url>
+<min_version>
+<notes>
+```
+
+`min_version` is optional (empty = any version may update).
+
+### Publishing a release
+
+**Recommended: GitHub Releases (free, HTTPS, no server).** Installed apps check
+`https://github.com/<owner>/<repo>/releases/latest/download/latest.json`; the feed
+URL is embedded into every build, so users install the EXE once and it updates itself
+from then on.
+
+1. Create a GitHub repository and install [GitHub CLI](https://cli.github.com)
+   (`gh auth login`) — or upload the files manually (the script prints the steps).
+2. Run:
+
+   ```powershell
+   .\tools\publish_github.ps1 -Repo owner/FF-Guest-Reset -Version 1.1.0 `
+     -Notes "What's new:\n- Android ID always stays unchanged"
+   ```
+
+   It builds with `-UpdateUrl`, creates the signed `feed\v<version>\latest.json` +
+   `FF-Guest-Reset-<version>.exe` via `tools\make_release.py --github-repo`, and
+   uploads both to a GitHub Release tagged `v<version>`.
+3. Later releases: run the same command with the new version. Users on the old build
+   see the update banner on next start.
+
+**Any other HTTPS host** works too: pass `--base-url https://example.com/ffgr` to
+`make_release.py` and upload the `feed` folder there (and build with
+`.\build.ps1 -UpdateUrl https://example.com/ffgr/latest.json`).
+
+Manual feed generation:
+
+```powershell
+python tools\make_release.py `
+  --exe "dist\FF Guest Reset.exe" `
+  --version 1.1.0 `
+  --base-url https://example.com/ffgr `
+  --notes "What's new in 1.1.0:\n- Faster reset\n- Better errors" `
+  --out feed
+```
+
+This copies the EXE as `feed\FF-Guest-Reset-<version>.exe` and writes
+`feed\latest.json` with SHA-256, size and signature. Useful options:
+`--github-repo owner/name`, `--notes-file <file>`, `--min-version 1.0.0`,
+`--published <ISO time>`, `--name <artifact file name>`, `--key <pem>`.
+
+Never upload the private key: `.gitignore` excludes `tools/keys/release_private_key.pem`.
+
+For local testing use `--base-url http://127.0.0.1:8765` and serve the folder with:
+
+```powershell
+python tools\serve_feed.py feed 8765
+```
+
+and point the app at `http://127.0.0.1:8765/latest.json` (Settings → Update feed URL
+or the `FFGR_UPDATE_URL` environment variable).
+
+### Signing keys
+
+- `tools/keys/release_private_key.pem` — **secret**. It signs manifests; never ship
+  it in the feed, an installer or a repository you share. Keep a safe backup: a lost
+  key means already-installed apps cannot accept future updates without a key change.
+- `tools/keys/release_public_key.pem` and the constants in
+  `src/core/update_pubkey.h` — the pinned public key compiled into the EXE.
+- `python tools\generate_keys.py` creates a new pair (it also prints the contents for
+  `update_pubkey.h`). After changing keys you must rebuild and redistribute the EXE.
+- Without the private key, manifests cannot be forged; changing the manifest
+  (version, URL, hash, notes) invalidates the signature and the app rejects it.
+
+---
+
+## Building from source
+
+### Toolchain
+
+- [MSYS2](https://www.msys2.org/) with `mingw-w64-x86_64-gcc` (tested with GCC 16.2.0
+  from `C:\Users\User\msys64\mingw64\bin`; `g++`, `windres` are used).
+- Windows PowerShell 5.1 (the build script is 5.1 compatible).
+- Python 3 with `cryptography` (only for `tools\make_release.py` and
+  `tools\generate_keys.py`; `tools\make_icon.py` and the app itself need nothing else).
+
+### Commands
+
+```powershell
+cd C:\Users\User\FF_Guest_Reset
+
+.\build.ps1                  # release build: build\FF Guest Reset.exe (admin, -O2, stripped)
+.\build.ps1 -TestBuild       # asInvoker test build: build\FF Guest Reset Test.exe
+.\build.ps1 -UnitTests       # also build + run the core unit tests (tests\test_core.exe tests\data)
+.\build.ps1 -Force           # rebuild every object / resource
+.\build.ps1 -Version 1.1.0   # build a specific version (e.g. a 1.1.0 update-test EXE)
+.\build.ps1 -UpdateUrl "https://github.com/owner/FF-Guest-Reset/releases/latest/download/latest.json"
+                             # embed the default update feed URL into the EXE
+```
+
+`build.ps1` prepends `C:\Users\User\msys64\mingw64\bin` to `PATH`; edit that line if
+MSYS2 is installed elsewhere. Outputs:
+
+| Build | Manifest | Optimisation | Output |
+| --- | --- | --- | --- |
+| Release (default) | `requireAdministrator` | `-O2 -DNDEBUG -s`, static libgcc/libstdc++ | `build\FF Guest Reset.exe` |
+| `-TestBuild` | `asInvoker` | `-O1 -g0`, static, unstripped-ish | `build\FF Guest Reset Test.exe` |
+
+The test build exists so automated GUI/E2E tests can run from a non-elevated shell;
+it is otherwise identical. Object files are cached per flavour in `build\obj\release`
+and `build\obj\test` and rebuilt when their source or any header changes.
+`build.ps1` also generates `src\core\version.h` (version + `FFGR_DEFAULT_UPDATE_URL`,
+taken from `-UpdateUrl` or `update_url.txt` in the project root),
+`build\res\app.manifest` (dotted `MAJOR.MINOR.PATCH.0` version, UAC level),
+`build\res\version.rc` (VERSIONINFO) and `build\res\assets.rc` (optional logo PNGs)
+from the `VERSION` file / `-Version`, then compiles `resources\app.rc`
+(icon, manifest, version info, logo resources) with `windres`.
+
+If `resources\logo.png` exists it is converted into `resources\app.ico` with
+`tools\png_to_ico.py` (pure Python, no Pillow); otherwise `tools\make_icon.py`
+generates the default icon.
+
+Link line (inside the script): `-municode -mwindows -static -static-libgcc
+-static-libstdc++ -lwinhttp -lbcrypt -lshlwapi -lshell32 -lole32 -luuid -ld2d1
+-ldwrite -ldwmapi -lwindowscodecs -lgdi32 -luser32 -ladvapi32`.
+
+### Release checklist
+
+1. Update `VERSION` (e.g. `1.1.0`).
+2. `.\build.ps1 -UnitTests` — must end with `0 failed`.
+3. Run the GUI/E2E checks (see [Testing](#testing)).
+4. `.\build.ps1` — copy `build\FF Guest Reset.exe` to `dist\FF Guest Reset.exe`
+   (and wherever you ship it from).
+5. Publish the feed with `tools\make_release.py` (above) and upload it.
+
+---
+
+## Testing
+
+- **Unit tests** (`.\build.ps1 -UnitTests` or
+  `build\tests\test_core.exe tests\data`) cover: config defaults/migration/round-trip
+  and URL validation, JSON, SHA-256/HMAC/base64/DER ECDSA verification, manifest
+  parsing + signature rejection, version compare, update URL policy, backup
+  manifest building/verification (including tampered files), backup scanning
+  (verified + legacy), and utility helpers. 128 checks.
+- **GUI/E2E** (manual or scripted): run the test build with isolated folders via the
+  environment variables below, exercise Refresh, toggles, Settings (typing a URL,
+  validation error, save), confirm dialog, guest reset against a rooted emulator
+  (backup folder, manifest, new guest ID, Android ID unchanged), a forced backup
+  failure (unwritable
+  backup folder → reset cancelled, device untouched), and the update flow
+  (1.0.0 → 1.1.0 through `serve_feed.py`, tampered manifest and tampered artifact
+  rejection, `--updated-from` log/toast, data preserved).
+
+### Environment overrides (testing / portable setups)
+
+| Variable | Overrides |
+| --- | --- |
+| `FFGR_CONFIG_DIR` | Folder for `config.json` (default `%APPDATA%\FFGuestReset`). |
+| `FFGR_DATA_DIR` | App data folder for `updates\` and `update.log` (default `%LOCALAPPDATA%\FFGuestReset`). |
+| `FFGR_BACKUP_DIR` | Backup folder (overrides the setting). |
+| `FFGR_UPDATE_URL` | Update feed URL (overrides the setting; set it to empty to disable checks). |
+| `FFGR_ADB` | Path to a specific `adb.exe` / `HD-Adb.exe`. |
+
+### Embedding the default feed URL
+
+Pass `-UpdateUrl <https URL>` to `build.ps1` (or put the URL in `update_url.txt` in the
+project root) and it is written into `src\core\version.h` as
+`FFGR_DEFAULT_UPDATE_URL "…"` and compiled into the EXE. The app then checks that feed
+automatically; users do not need to type anything. `tools\publish_github.ps1` does
+this for GitHub Releases automatically.
+
+### Custom logos
+
+Optional PNG files in `resources\` are embedded as RCDATA resources (WIC decodes them
+at runtime) and replace the drawn placeholder artwork:
+
+| File | Used for | Resource id |
+| --- | --- | --- |
+| `resources\logo.png` | EXE icon (converted to `app.ico`), title bar | 102 |
+| `resources\ffmax_logo.png` | Free Fire MAX card and confirm dialog | 103 |
+| `resources\ff_logo.png` | Free Fire card and confirm dialog | 104 |
+| `resources\update_logo.png` | Update banner and update dialog | 105 |
+
+Missing files are skipped silently and the UI falls back to the built-in artwork.
+Square PNGs (256×256 or larger) give the sharpest results.
+
+---
+
+## Project layout
+
+```
+FF_Guest_Reset\
+  VERSION                     current version (MAJOR.MINOR.PATCH)
+  build.ps1                   build script (release, test, unit tests)
+  README.md
+  src\
+    main.cpp                  wWinMain: DPI awareness, --apply-update helper mode, UI startup
+    core\
+      adb.*                   adb.exe discovery, emulator/device connect, root shell, app info,
+                              package reset steps, GAID rotation (Android ID is never changed), guest ID watching
+      backup.*                backup folder naming, manifest/info writing, SHA-256 verification,
+                              backup scanning (verified + legacy)
+      config.*                AppConfig load/save, paths, env overrides, update URL validation
+      crypto.*                SHA-256/HMAC (BCrypt), base64, hex, ECDSA P-256 verify/sign helpers
+      json.*                  small JSON parser/serializer
+      process.*               child process spawning, pipe helpers, module paths
+      updater.*               update manifest parsing + signature check, WinHTTP GET/download,
+                              verification, updater helper mode, relaunch, cleanup
+      update_pubkey.h         pinned release public key (X, Y coordinates)
+      util.*                  UTF-8/UTF-16, filesystem, time, clipboard, shell helpers
+      version.h               generated by build.ps1 (do not edit)
+    ui\
+      app_ui.*                window class, message loop, input (mouse/keyboard/clipboard), paint
+      app_impl.h              shared UI state + helpers
+      app_core.cpp            background workers, event pump, reset/update/scan orchestration
+      app_draw.cpp            frame, title bar, banner, hero, footer, buttons, toggles, toast
+      app_cards.cpp           game cards, options row, activity log
+      app_modal.cpp           confirm, settings and updates dialogs
+      d2d_util.*              Direct2D/DirectWrite canvas wrapper and helpers
+  resources\
+    app.rc                    resource script (icon, manifest, VERSIONINFO, logo RCDATA)
+    app.manifest.in           manifest template (@VERSION4@, @LEVEL@)
+    app.ico                   generated app icon (tools\make_icon.py or tools\png_to_ico.py)
+    logo.png, ffmax_logo.png, ff_logo.png, update_logo.png   optional custom logos
+  tools\
+    generate_keys.py          create a new ECDSA P-256 release key pair
+    make_release.py           build signed feed (artifact + latest.json); --github-repo support
+    publish_github.ps1        build + sign + publish a GitHub Releases update
+    serve_feed.py             tiny loopback HTTP server for feed tests
+    make_icon.py              generate resources\app.ico
+    png_to_ico.py             convert a PNG logo into a multi-size resources\app.ico
+    keys\                     release key pair (private key is secret!)
+  tests\
+    test_core.cpp             core unit tests
+    data\                     fixtures (dummy.exe, notes.txt, signed feed, latest_test.json)
+  build\                      objects, resources, logs and built EXEs (generated)
+  dist\                       release EXE output
+  legacy_python\              the earlier Python/Tkinter version (reference only)
+```
+
+Also in the root: `.gitignore` (excludes `build\`, `dist\`, `feed\`, `update_url.txt`
+and the private signing key).
+
+---
+
+## Maintenance
+
+- **Runtime layout:** `%APPDATA%\FFGuestReset\config.json` (settings),
+  `%LOCALAPPDATA%\FFGuestReset\updates\` (staging + `updater.exe`),
+  `%LOCALAPPDATA%\FFGuestReset\update.log` (update audit trail), Backup folder
+  (default `%USERPROFILE%\FF_Guest_Reset_Backups`). Deleting the app data folder is
+  safe; settings fall back to defaults and temporary update files are recreated.
+- **Diagnosing resets:** every step is logged in the Activity Log; use **Copy** to
+  paste it into a bug report. Backup problems are shown both in the log and as a
+  toast, and never leave partial backups behind.
+- **Diagnosing updates:** read `%LOCALAPPDATA%\FFGuestReset\update.log`
+  (`launch updater`, `apply-update: waiting …`, `replaced …`). A failed manifest or
+  download shows the exact reason in the Updates dialog and the Activity Log.
+- **When Windows refuses to replace the EXE** (e.g. locked by a scanner for a long
+  time), the helper retries, then restarts the existing version and shows an error
+  explaining that nothing was changed; the user can simply retry the update.
+- **Signing key rotation:** generate new keys, replace `src/core/update_pubkey.h`
+  with the printed values (and `tools/keys/`), rebuild and publish a full release.
+  Old builds only trust the old key, so a key change requires a manual reinstall for
+  users on builds signed with the previous key.
+- **Version numbers** must be `MAJOR.MINOR.PATCH`; update checks compare them
+  numerically (so `1.10.0` is newer than `1.9.0`).
+
+---
+
+## Legacy Python version
+
+The previous Python/Tkinter implementation is kept in `legacy_python\` for reference
+(`app.py`, `ffcore.py`, `FF Guest Reset.spec`, `__pycache__`). It is not used or
+required by the C++ application or its build. Its backup folders (`info.json` only)
+are still recognised by the Backups scanner.

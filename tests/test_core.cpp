@@ -1,0 +1,365 @@
+// Core unit tests for FF Guest Reset (no UI).  Run from the project root:
+//   tests_core.exe tests/data
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+#include "core/adb.h"
+#include "core/backup.h"
+#include "core/config.h"
+#include "core/crypto.h"
+#include "core/json.h"
+#include "core/updater.h"
+#include "core/util.h"
+
+using namespace ffg;
+
+static int g_fail = 0, g_pass = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (cond) {                                                              \
+            ++g_pass;                                                            \
+        } else {                                                                 \
+            ++g_fail;                                                            \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                                                     \
+    do {                                                                                                   \
+        auto _va = (a);                                                                                    \
+        auto _vb = (b);                                                                                    \
+        if (_va == _vb) {                                                                                  \
+            ++g_pass;                                                                                      \
+        } else {                                                                                           \
+            ++g_fail;                                                                                      \
+            std::printf("FAIL %s:%d: %s != %s\n", __FILE__, __LINE__, #a, #b);                             \
+        }                                                                                                  \
+    } while (0)
+
+static void test_util_json() {
+    CHECK_EQ(sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CHECK_EQ(sha256_hex(""), std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    CHECK_EQ(sha256_hex("The quick brown fox jumps over the lazy dog"),
+             std::string("d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"));
+
+    auto b64 = base64_encode(std::string_view("hello\x01\x02\xff world", 14));
+    auto dec = base64_decode(b64);
+    CHECK(dec.has_value());
+    CHECK(dec && std::string(dec->begin(), dec->end()) == std::string("hello\x01\x02\xff world", 14));
+    CHECK(!base64_decode("!!!notbase64").has_value());
+
+    auto j = Json::parse(R"({"a": 1, "b": [true, false, null, "x\ny"], "u": "caf\u00e9 \ud83d\ude00"})");
+    CHECK(j.has_value());
+    if (j) {
+        CHECK_EQ(j->get_int("a"), 1);
+        CHECK(j->find("b") && j->find("b")->as_array().size() == 4);
+        CHECK_EQ(j->find("u")->as_string(), std::string("caf\xC3\xA9 \xF0\x9F\x98\x80"));
+        auto round = Json::parse(j->dump(2));
+        CHECK(round.has_value() && *round == *j);
+    }
+    CHECK(!Json::parse("{bad}").has_value());
+    CHECK(!Json::parse("{\"a\": 1,}").has_value());
+    CHECK(!Json::parse("[1,2] trailing").has_value());
+
+    CHECK_EQ(utf8_to_wide("abc"), std::wstring(L"abc"));
+    CHECK_EQ(wide_to_utf8(utf8_to_wide("caf\xC3\xA9")), std::string("caf\xC3\xA9"));
+    CHECK_EQ(trim("  hi \r\n"), std::string("hi"));
+    CHECK_EQ(to_hex(std::vector<uint8_t>{0x0a, 0xff}), std::string("0aff"));
+    CHECK_EQ(ellipsize_middle("1234567890", 8), std::string("123…7890"));
+    CHECK_EQ(ellipsize_middle("short", 8), std::string("short"));
+}
+
+static void test_versions_urls() {
+    CHECK(is_valid_version("1.0.0"));
+    CHECK(is_valid_version("10.20.30.40"));
+    CHECK(!is_valid_version("1"));
+    CHECK(!is_valid_version("v1.0.0"));
+    CHECK(!is_valid_version("1.0.0-beta"));
+    CHECK(!is_valid_version("1..0"));
+    CHECK(compare_versions("1.10.0", "1.9.9") > 0);
+    CHECK(compare_versions("1.0.0", "1.0") == 0);
+    CHECK(compare_versions("2.0.0", "1.99.99") > 0);
+    CHECK(compare_versions("1.0.1", "1.0.0") > 0);
+
+    CHECK(is_valid_update_url("https://updates.example.com/ffgr/latest.json"));
+    CHECK(is_valid_update_url("http://127.0.0.1:8765/latest.json"));
+    CHECK(is_valid_update_url("http://localhost:8765/latest.json"));
+    CHECK(!is_valid_update_url("http://example.com/latest.json"));
+    CHECK(!is_valid_update_url("ftp://example.com/x"));
+    CHECK(!is_valid_update_url(""));
+}
+
+static void test_manifest(const std::string& data_dir) {
+    auto text = read_file_text(path_from_utf8(data_dir) / L"latest_test.json");
+    CHECK(text.has_value());
+    if (!text) return;
+    UpdateInfo info;
+    std::string err;
+    CHECK(parse_update_manifest(*text, info, &err));
+    if (err.empty()) {
+        CHECK_EQ(info.version, std::string("1.1.0"));
+        CHECK_EQ(info.size, 16ULL);
+        CHECK_EQ(info.sha256, std::string("74228703d2d0dcf060d50f1046edb9d7273d901e50b728afd50a4d42be752674"));
+        CHECK_EQ(info.published, std::string("2026-12-27T00:00:00Z"));
+        CHECK_EQ(info.notes, std::string("Test release notes\n- line two\nUnicode check: caf\xC3\xA9 \xE2\x9C\x93"));
+        // canonical payload must match what Python signed
+        std::string payload = build_update_payload(info);
+        CHECK_EQ(payload, std::string("ffgr-update-v1\n1.1.0\n2026-12-27T00:00:00Z\n"
+                                      "74228703d2d0dcf060d50f1046edb9d7273d901e50b728afd50a4d42be752674\n16\n"
+                                      "https://updates.example.com/ffgr/FF-Guest-Reset-1.1.0.exe\n\nTest release notes\n"
+                                      "- line two\nUnicode check: caf\xC3\xA9 \xE2\x9C\x93"));
+    }
+
+    // Tamper with signed fields -> must be rejected.
+    {
+        std::string tampered = replace_all(*text, "Test release notes", "Evil release notes");
+        UpdateInfo bad;
+        std::string e;
+        CHECK(!parse_update_manifest(tampered, bad, &e));
+        CHECK(e.find("signature") != std::string::npos);
+    }
+    {
+        std::string tampered = replace_all(*text, "\"size\": 16", "\"size\": 17");
+        UpdateInfo bad;
+        CHECK(!parse_update_manifest(tampered, bad));
+    }
+    {
+        std::string tampered = replace_all(*text, "https://updates.example.com", "http://updates.example.com");
+        UpdateInfo bad;
+        CHECK(!parse_update_manifest(tampered, bad));
+    }
+    {
+        std::string tampered = replace_all(*text, "\"schema\": 1", "\"schema\": 2");
+        UpdateInfo bad;
+        CHECK(!parse_update_manifest(tampered, bad));
+    }
+}
+
+static void make_fake_backup(const fs::path& dir, const std::string& guest, std::string* manifest_out = nullptr) {
+    ensure_dir(dir);
+    std::vector<uint8_t> gz = {0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+    CHECK(write_file_bytes(dir / L"shared_prefs.tar.gz", gz));
+    BackupRecord rec;
+    rec.schema = 2;
+    rec.app = "FF Guest Reset";
+    rec.app_version = "1.0.0";
+    rec.package = "com.dts.freefiremax";
+    rec.app_name = "Free Fire MAX";
+    rec.created_at = "2026-12-27T01:02:03";
+    rec.created_unix = 1798326123;
+    rec.guest_uid = guest;
+    rec.guest_password = "pw";
+    rec.openid = "abc123";
+    rec.backup_folder = path_utf8(dir.filename());
+    auto add = [&](const std::string& rel) {
+        auto bytes = read_file_bytes(dir / path_from_utf8(rel));
+        CHECK(bytes.has_value());
+        if (!bytes) return;
+        rec.files.push_back({rel, bytes->size(), sha256_hex(bytes->data(), bytes->size())});
+    };
+    CHECK(write_file_text(dir / L"info.json", backup_info_json(rec)));
+    add("shared_prefs.tar.gz");
+    add("info.json");
+    std::string manifest = backup_manifest_json(rec);
+    CHECK(write_file_text(dir / L"backup_manifest.json", manifest));
+    CHECK(write_file_text(dir / L"manifest.sha256", sha256_hex(manifest) + "\n"));
+    if (manifest_out) *manifest_out = manifest;
+}
+
+static void test_backup() {
+    fs::path root = fs::path(exe_dir()) / L"test_backup_tmp";
+    remove_all_quiet(root);
+    ensure_dir(root);
+    fs::path b1 = root / L"com.dts.freefiremax_8621313131_20261227-010203";
+    make_fake_backup(b1, "8621313131");
+    auto v = verify_backup_dir(b1);
+    CHECK(v.ok);
+    CHECK_EQ(v.files_checked, 2u);
+    CHECK_EQ(v.record.guest_uid, std::string("8621313131"));
+    CHECK(!v.manifest_sha256.empty());
+
+    // Tamper with a backed up file -> size mismatch or hash mismatch.
+    {
+        fs::path b2 = root / L"tampered_hash";
+        make_fake_backup(b2, "111");
+        auto p = b2 / L"info.json";
+        std::string t = *read_file_text(p);
+        t[0] = t[0] == '{' ? '[' : '{';
+        write_file_text(p, t);
+        auto r = verify_backup_dir(b2);
+        CHECK(!r.ok);
+    }
+    // Tamper with manifest -> manifest.sha256 mismatch.
+    {
+        fs::path b3 = root / L"tampered_manifest";
+        make_fake_backup(b3, "222");
+        auto p = b3 / L"backup_manifest.json";
+        write_file_text(p, *read_file_text(p) + " ");
+        auto r = verify_backup_dir(b3);
+        CHECK(!r.ok);
+        CHECK(r.error.find("manifest") != std::string::npos);
+    }
+    // Missing file.
+    {
+        fs::path b4 = root / L"missing_file";
+        make_fake_backup(b4, "333");
+        std::error_code ec;
+        fs::remove(b4 / L"shared_prefs.tar.gz", ec);
+        auto r = verify_backup_dir(b4);
+        CHECK(!r.ok);
+    }
+    // Legacy backup folder (info.json only) is still listed.
+    {
+        fs::path legacy = root / L"com.dts.freefiremax_8616304796_20261225-204102";
+        ensure_dir(legacy);
+        write_file_text(legacy / L"info.json",
+                        R"({"package":"com.dts.freefiremax","backed_up_at":"20261225_204102","guest":{"guest_uid":"8616304796"}})");
+    }
+    auto list = scan_backups(root);
+    CHECK_EQ(list.size(), 2u);
+    if (list.size() >= 2) {
+        CHECK_EQ(list[0].name, std::string("com.dts.freefiremax_8621313131_20261227-010203"));
+        CHECK(list[0].verified && !list[0].legacy);
+        CHECK_EQ(list[0].guest_uid, std::string("8621313131"));
+        CHECK(list[1].legacy);
+        CHECK_EQ(list[1].guest_uid, std::string("8616304796"));
+    }
+    remove_all_quiet(root);
+}
+
+static void test_device_parsers() {
+    auto devs = Adb::parse_devices("List of devices attached\nemulator-5554\tdevice\n127.0.0.1:5555\toffline\n\n");
+    CHECK_EQ(devs.size(), 2u);
+    CHECK(devs.size() == 2 && devs[0].first == "emulator-5554" && devs[0].second == "device");
+    CHECK(devs.size() == 2 && devs[1].second == "offline");
+
+    auto ext = Device::parse_ext_listing("guest100067.dat\nguest2.dat\nfoo.txt\nguestX.dat\n");
+    CHECK_EQ(ext.size(), 2u);
+    CHECK_EQ(Device::ext_uid(R"({"guest_account_info":{"com.garena.msdk.guest_uid":"8621313131"}})"),
+             std::string("8621313131"));
+    CHECK_EQ(Device::ext_uid(R"({"guest_account_info":{"com.garena.msdk.guest_uid":8621313132}})"),
+             std::string("8621313132"));
+    CHECK_EQ(Device::ext_uid(R"({"com.garena.msdk.guest_uid":"999")"), std::string("999"));
+
+    std::string dump =
+        "AuthenticatorDescription {type=com.garena.msdk100067max}, ComponentInfo{com.dts.freefiremax/"
+        "com.garena.auth.MaxAuth}\n"
+        "AuthenticatorDescription {type=com.garena.msdk100067}, ComponentInfo{com.dts.freefireth/"
+        "com.garena.auth.Auth}\n"
+        "AuthenticatorDescription {type=com.google}, ComponentInfo{com.google.android.gms/com.google.auth}\n";
+    auto tmax = Device::parse_account_types(dump, "com.dts.freefiremax");
+    CHECK_EQ(tmax.size(), 1u);
+    CHECK(tmax.size() == 1 && tmax[0] == "com.garena.msdk100067max");
+    auto tfallback = Device::parse_account_types("", "com.dts.freefiremax");
+    CHECK(tfallback.size() == 1 && tfallback[0] == "com.garena.msdk100067max");
+    auto tff = Device::parse_account_types("", "com.dts.freefireth");
+    CHECK(tff.size() == 1 && tff[0] == "com.garena.msdk100067");
+
+    std::string rows_out =
+        "DB:/data/system_ce/0/accounts_ce.db\n"
+        "1|8616304796|com.garena.msdk100067max\n"
+        "2|someone@gmail.com|com.google\n"
+        "garbage line\n"
+        "DB:/data/system_de/0/accounts_de.db\n"
+        "7|8616304796|com.garena.msdk100067max\n";
+    auto rows = Device::parse_account_rows(rows_out);
+    CHECK_EQ(rows.size(), 3u);
+    if (rows.size() == 3) {
+        CHECK_EQ(rows[0].db, std::string("/data/system_ce/0/accounts_ce.db"));
+        CHECK_EQ(rows[0].id, std::string("1"));
+        CHECK_EQ(rows[0].name, std::string("8616304796"));
+        CHECK_EQ(rows[0].type, std::string("com.garena.msdk100067max"));
+        CHECK_EQ(rows[2].db, std::string("/data/system_de/0/accounts_de.db"));
+    }
+    CHECK(Device::is_garena_type("com.garena.msdk100067"));
+    CHECK(!Device::is_garena_type("com.google"));
+
+    std::tm tmv{};
+    tmv.tm_year = 2026 - 1900;
+    tmv.tm_mon = 12 - 1;
+    tmv.tm_mday = 27;
+    tmv.tm_hour = 1;
+    tmv.tm_min = 2;
+    tmv.tm_sec = 3;
+    tmv.tm_isdst = -1;
+    CHECK_EQ(parse_unix_from_backup_name("com.dts.freefiremax_8621313131_20261227-010203"),
+             static_cast<int64_t>(std::mktime(&tmv)));
+}
+
+static void test_config() {
+    // Android ID is never rotated, and GAID rotation is opt-in.
+    CHECK(!AppConfig::defaults().rotate_gaid);
+
+    fs::path dir = fs::path(exe_dir()) / L"test_config_tmp";
+    remove_all_quiet(dir);
+    ensure_dir(dir);
+#ifdef _WIN32
+    _putenv_s("FFGR_CONFIG_DIR", path_utf8(dir).c_str());
+#else
+    setenv("FFGR_CONFIG_DIR", path_utf8(dir).c_str(), 1);
+#endif
+
+    // v3 configs carrying rotate_gaid/rotate_ids true are migrated to opt-out,
+    // and an empty saved feed URL falls back to the URL embedded at build time.
+    CHECK(write_file_text(config_file(),
+                          R"({"config_version":3,"backup_dir":"C:\\b","update_url":"","rotate_gaid":true,"rotate_ids":true})"));
+    AppConfig migrated = AppConfig::load();
+    CHECK(!migrated.rotate_gaid);
+    CHECK_EQ(migrated.update_url, std::string(FFGR_DEFAULT_UPDATE_URL));
+
+    // A custom saved feed URL survives the migration.
+    CHECK(write_file_text(config_file(),
+                          R"({"config_version":3,"update_url":"https://updates.example.com/ffgr/latest.json"})"));
+    CHECK_EQ(AppConfig::load().update_url, std::string("https://updates.example.com/ffgr/latest.json"));
+
+    // v4 configs keep an explicit opt-in choice.
+    CHECK(write_file_text(config_file(), R"({"config_version":4,"rotate_gaid":true})"));
+    CHECK(AppConfig::load().rotate_gaid);
+
+    // Saving writes v4 and keeps rotate_ids false for older builds.
+    AppConfig saved = AppConfig::defaults();
+    saved.window_width = 900;
+    saved.window_height = 640;
+    CHECK(saved.save());
+    AppConfig loaded = AppConfig::load();
+    CHECK(!loaded.rotate_gaid);
+    CHECK_EQ(loaded.window_width, 900);
+    CHECK_EQ(loaded.window_height, 640);
+    auto text = read_file_text(config_file());
+    CHECK(text && text->find("\"config_version\": 4") != std::string::npos);
+    CHECK(text && text->find("\"rotate_ids\": false") != std::string::npos);
+
+#ifdef _WIN32
+    _putenv_s("FFGR_CONFIG_DIR", "");
+#else
+    unsetenv("FFGR_CONFIG_DIR");
+#endif
+    remove_all_quiet(dir);
+}
+
+static void test_helpers() {
+    CHECK_EQ(format_bytes(512), std::string("512 B"));
+    CHECK_EQ(format_bytes(2048), std::string("2.0 KB"));
+    CHECK_EQ(format_bytes(5 * 1024 * 1024), std::string("5.00 MB"));
+    auto u = uuid4();
+    CHECK_EQ(u.size(), 36u);
+    CHECK_EQ(u[14], '4');
+    CHECK_EQ(sanitize_component("a/b:c*?"), std::string("a_b_c__"));
+    CHECK(is_valid_version(current_version()));
+}
+
+int main(int argc, char** argv) {
+    std::string data_dir = argc > 1 ? argv[1] : "tests/data";
+    test_util_json();
+    test_versions_urls();
+    test_manifest(data_dir);
+    test_backup();
+    test_device_parsers();
+    test_config();
+    test_helpers();
+    std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

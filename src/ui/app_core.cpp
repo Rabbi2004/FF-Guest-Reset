@@ -1,0 +1,1007 @@
+// AppUi core logic: background workers, event handling and user actions.
+#include "ui/app_impl.h"
+
+#include <cstdio>
+
+#include "core/version.h"
+
+namespace ui {
+
+namespace {
+
+// ---------------------------------------------------------------- workers ---
+void snapshot_cards(Device& dev, Ev::CardSnap out[2]) {
+    for (int i = 0; i < 2; ++i) {
+        const auto& a = installed_apps()[i];
+        try {
+            out[i].installed = dev.package_installed(a.package);
+            if (out[i].installed) {
+                out[i].version = dev.package_version(a.package);
+                out[i].guest = dev.get_guest(a.package);
+            }
+        } catch (...) {
+            out[i].installed = false;
+        }
+    }
+}
+
+void do_connect_worker(std::shared_ptr<EventBus> bus) {
+    FFManager mgr;
+    auto dev = mgr.connect();
+    Ev e;
+    e.type = Ev::Type::Device;
+    if (!dev) {
+        e.dev_connected = false;
+        e.error = mgr.error.empty() ? "Connection failed" : mgr.error;
+        bus->post(std::move(e));
+        return;
+    }
+    e.dev_connected = true;
+    e.serial = dev->serial();
+    e.su = dev->su();
+    e.dev = dev;
+    try {
+        e.android_id = dev->android_id();
+    } catch (...) {
+    }
+    e.cards_valid = true;
+    snapshot_cards(*dev, e.cards);
+    bus->post(std::move(e));
+}
+
+void do_reset_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_in, int idx, AppConfig cfg) {
+    const AppDef& app = installed_apps()[idx];
+    auto log = [&](const std::string& level, const std::string& msg) { bus->post(log_ev(level, msg)); };
+    auto stage = [&](ResetStage st, const std::string& label) {
+        Ev e;
+        e.type = Ev::Type::ResetStage;
+        e.idx = idx;
+        e.stage = st;
+        e.label = label;
+        bus->post(std::move(e));
+    };
+    Ev done;
+    done.type = Ev::Type::ResetDone;
+    done.idx = idx;
+    try {
+        std::shared_ptr<Device> dev = dev_in;
+        if (!dev) {
+            FFManager mgr;
+            dev = mgr.connect();
+            if (!dev) throw CoreError(mgr.error.empty() ? "Emulator not connected" : mgr.error);
+            done.dev = dev;
+            done.serial = dev->serial();
+            done.su = dev->su();
+        }
+        fs::path root = effective_backup_dir(cfg);
+        fs::path bdir = dev->backup(app.package, app.name, root, current_version(), log);
+        done.backup_path = path_utf8(bdir);
+        auto v = verify_backup_dir(bdir);
+        if (v.ok) {
+            done.backup_files = static_cast<int>(v.files_checked);
+            done.backup_bytes = v.total_bytes;
+        }
+
+        ResetCallbacks cb;
+        cb.log = log;
+        cb.stage = stage;
+        // Android ID is never rotated; cfg.rotate_gaid only controls the ad ID.
+        ResetResult rr = dev->reset_guest(app.package, cfg.rotate_gaid, cb);
+        done.ok = true;
+        done.old_uid = rr.old_guest.uid;
+        done.backups = scan_backups(root);
+        done.cards_valid = true;
+        snapshot_cards(*dev, done.cards);
+        try {
+            done.android_id = dev->android_id();
+        } catch (...) {
+        }
+        if (!cfg.auto_open_game) {
+            log("info", "Auto-open is off: open " + app.name + " and choose Guest login to create a new guest ID.");
+        }
+        bus->post(std::move(done));
+    } catch (const BackupError& e) {
+        log("error", std::string("Backup failed — reset cancelled before any change on the device: ") + e.what());
+        done.ok = false;
+        done.fail_kind = 1;
+        done.error = e.what();
+        done.stage = ResetStage::Backup;
+        bus->post(std::move(done));
+    } catch (const std::exception& e) {
+        log("error", std::string("Reset failed: ") + e.what());
+        done.ok = false;
+        done.error = e.what();
+        bus->post(std::move(done));
+    }
+}
+
+void do_watch_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev, int idx, std::string old_uid,
+                     std::shared_ptr<std::atomic_bool> cancel, int gen) {
+    const AppDef& app = installed_apps()[idx];
+    bus->post(log_ev("info", "Opening " + app.name + " — waiting for the new guest ID (up to 150 s)…"));
+    bool launched = false;
+    try {
+        launched = dev->launch(app.package);
+    } catch (...) {
+    }
+    if (cancel->load()) return;
+    Ev w;
+    w.type = Ev::Type::WatchDone;
+    w.idx = idx;
+    w.watch_gen = gen;
+    w.old_uid = old_uid;
+    if (!launched) {
+        bus->post(log_ev("warn", "Could not open the game automatically — open it and sign in as guest to finish."));
+        w.watch_status = 4;
+        bus->post(std::move(w));
+        return;
+    }
+    WatchResult wr = dev->wait_guest_result(app.package, old_uid, 150.0, cancel.get(), 2.0);
+    if (wr.status == WatchStatus::Cancelled) return;
+    w.guest = wr.guest;
+    w.watch_status = wr.status == WatchStatus::New ? 0 : (wr.status == WatchStatus::Same ? 1 : 2);
+    bus->post(std::move(w));
+}
+
+void do_scan_worker(std::shared_ptr<EventBus> bus, fs::path root) {
+    Ev e;
+    e.type = Ev::Type::BackupScan;
+    try {
+        e.backups = scan_backups(root);
+    } catch (const std::exception& ex) {
+        e.scan_error = ex.what();
+    }
+    bus->post(std::move(e));
+}
+
+void do_check_worker(std::shared_ptr<EventBus> bus, std::string url, bool manual) {
+    Ev e;
+    e.type = Ev::Type::UpdateCheckEv;
+    e.manual = manual;
+    e.check = check_for_updates(url, current_version());
+    bus->post(std::move(e));
+}
+
+void do_download_worker(std::shared_ptr<EventBus> bus, UpdateInfo info, std::shared_ptr<std::atomic_bool> cancel) {
+    fs::path dest = staging_dir(info.version) / L"FF Guest Reset.exe";
+    double last_push = 0.0;
+    auto res = download_update(
+        info, dest, [cancel] { return cancel->load(); },
+        [bus, &last_push](uint64_t rec, uint64_t tot) {
+            double n = mono_now();
+            if (n - last_push >= 0.08 || rec == tot) {
+                last_push = n;
+                Ev e;
+                e.type = Ev::Type::UpdateProgress;
+                e.dl_received = rec;
+                e.dl_total = tot;
+                bus->post(std::move(e));
+            }
+        });
+    Ev e;
+    e.type = Ev::Type::UpdateDownload;
+    e.dl_ok = res.status == DownloadResult::Status::Ok;
+    e.dl_cancelled = res.status == DownloadResult::Status::Cancelled;
+    e.dl_err = res.error;
+    e.dl_path = res.path;
+    bus->post(std::move(e));
+}
+
+}  // namespace
+
+// ============================================================================
+// Construction
+// ============================================================================
+AppUi::Impl::Impl() = default;
+
+AppUi::Impl::~Impl() {
+    if (bus_) bus_->hwnd.store(nullptr);
+    if (watch_cancel_) watch_cancel_->store(true);
+    if (net_cancel_) net_cancel_->store(true);
+    if (reset_thread_.joinable()) reset_thread_.join();
+    for (auto* t : {&connect_thread_, &scan_thread_, &net_thread_, &post_thread_})
+        if (t->joinable()) t->detach();
+}
+
+// ============================================================================
+// Small helpers
+// ============================================================================
+float AppUi::Impl::hover_val(int id) {
+    if (id <= 0) return 0.0f;
+    float& v = anim_[id];
+    approach(v, hot_ == id ? 1.0f : 0.0f, dt_, 18.0f);
+    touched_.insert(id);
+    return v;
+}
+
+float AppUi::Impl::press_val(int id) {
+    if (id <= 0) return 0.0f;
+    int key = id + 5000;
+    float& v = anim_[key];
+    approach(v, (active_press_ == id && hot_ == id) ? 1.0f : 0.0f, dt_, 26.0f);
+    touched_.insert(key);
+    return v;
+}
+
+float AppUi::Impl::toggle_val(int id, bool on) {
+    float& v = toggle_anim_[id];
+    approach(v, on ? 1.0f : 0.0f, dt_, 16.0f);
+    touched_.insert(id + 9000);
+    return v;
+}
+
+std::shared_ptr<Device> AppUi::Impl::device_snapshot() {
+    std::lock_guard<std::mutex> lk(dev_mu_);
+    return device_;
+}
+
+bool AppUi::Impl::is_update_dismissed(const std::string& ver) const {
+    for (const auto& v : cfg_.dismissed_updates)
+        if (v == ver) return true;
+    return false;
+}
+
+float AppUi::Impl::banner_target() const {
+    return (upd_state_ == UpdState::Available && !is_update_dismissed(upd_info_.version)) ? 1.0f : 0.0f;
+}
+
+void AppUi::Impl::toast(int kind, const std::string& text) {
+    toast_.active = true;
+    toast_.kind = kind;
+    toast_.text = text;
+    toast_.born = mono_now();
+    toast_.dur = kind == 3 ? 5.2 : 3.8;
+    toast_.anim = 0.0f;
+    kick();
+}
+
+void AppUi::Impl::add_log(const std::string& level, const std::string& msg) {
+    LogEntry e;
+    e.time = now_local("%H:%M:%S");
+    e.level = level;
+    e.msg = msg;
+    e.t_added = mono_now();
+    log_.push_back(std::move(e));
+    if (log_.size() > 800) log_.erase(log_.begin(), log_.begin() + 100);
+    ++log_version_;
+    if (busy_idx_ >= 0 && level == "info" && starts_with(msg, "Backing up guest data"))
+        busy_label_ = "Backing up guest data…";
+}
+
+// ============================================================================
+// Background starts
+// ============================================================================
+void AppUi::Impl::start_connect() {
+    if (dev_.connecting) return;
+    dev_.connecting = true;
+    dev_.error.clear();
+    if (connect_thread_.joinable()) connect_thread_.join();
+    auto bus = bus_;
+    connect_thread_ = std::thread([bus] { do_connect_worker(bus); });
+    kick();
+}
+
+void AppUi::Impl::start_scan() {
+    if (scan_thread_.joinable()) scan_thread_.join();
+    backup_scanning_ = true;
+    auto bus = bus_;
+    fs::path root = effective_backup_dir(cfg_);
+    scan_thread_ = std::thread([bus, root] { do_scan_worker(bus, root); });
+    kick();
+}
+
+void AppUi::Impl::cancel_watch() {
+    if (watch_cancel_) watch_cancel_->store(true);
+    watch_active_ = false;
+}
+
+void AppUi::Impl::start_watch(int idx, const std::string& old_uid) {
+    cancel_watch();
+    auto dev = device_snapshot();
+    if (!dev) {
+        add_log("warn", "Emulator connection lost — open the game and sign in as guest to finish.");
+        return;
+    }
+    auto token = std::make_shared<std::atomic_bool>(false);
+    watch_cancel_ = token;
+    watch_idx_ = idx;
+    watch_active_ = true;
+    int gen = ++watch_gen_;
+    if (post_thread_.joinable()) post_thread_.detach();
+    auto bus = bus_;
+    post_thread_ = std::thread([bus, dev, idx, old_uid, token, gen] {
+        do_watch_worker(bus, dev, idx, old_uid, token, gen);
+    });
+    kick();
+}
+
+void AppUi::Impl::start_reset(int idx) {
+    if (busy_idx_ >= 0 || dev_.connecting || reset_running_.load()) return;
+    cancel_watch();
+    if (reset_thread_.joinable()) reset_thread_.join();
+    busy_idx_ = idx;
+    busy_stage_ = ResetStage::Backup;
+    busy_label_ = "Preparing verified backup…";
+    busy_since_ = mono_now();
+    reset_running_.store(true);
+    auto bus = bus_;
+    auto dev = device_snapshot();
+    AppConfig cfg = cfg_;
+    reset_thread_ = std::thread([bus, dev, idx, cfg] { do_reset_worker(bus, dev, idx, cfg); });
+    kick();
+}
+
+void AppUi::Impl::start_update_check(bool manual) {
+    if (net_busy_) return;
+    std::string url = effective_update_url(cfg_);
+    upd_error_.clear();
+    if (url.empty()) {
+        upd_state_ = UpdState::NotConfigured;
+        upd_error_ = "No update server is configured yet.";
+        update_available_ = false;
+        if (manual) add_log("info", "Update check skipped: no update server is configured.");
+        kick();
+        return;
+    }
+    std::string why;
+    if (!is_valid_update_url(url, &why)) {
+        upd_state_ = UpdState::Error;
+        upd_error_ = why;
+        update_available_ = false;
+        if (manual) add_log("error", "Update check failed: " + why);
+        kick();
+        return;
+    }
+    if (net_thread_.joinable()) net_thread_.join();
+    upd_state_ = UpdState::Checking;
+    update_available_ = false;
+    net_busy_ = true;
+    add_log("info", "Checking for updates: " + url);
+    auto bus = bus_;
+    net_thread_ = std::thread([bus, url, manual] { do_check_worker(bus, url, manual); });
+    kick();
+}
+
+void AppUi::Impl::start_download() {
+    if (upd_state_ != UpdState::Available || net_busy_) return;
+    if (busy_idx_ >= 0) {
+        upd_error_ = "Wait for the current reset to finish before installing an update.";
+        toast(2, "Reset in progress — install the update afterwards");
+        kick();
+        return;
+    }
+    if (net_thread_.joinable()) net_thread_.join();
+    upd_state_ = UpdState::Downloading;
+    upd_error_.clear();
+    dl_cancelling_ = false;
+    dl_received_ = 0;
+    dl_total_ = upd_info_.size;
+    download_progress_ = 0.0f;
+    net_busy_ = true;
+    auto token = std::make_shared<std::atomic_bool>(false);
+    net_cancel_ = token;
+    add_log("info", "Downloading update v" + upd_info_.version + " (" + format_bytes(upd_info_.size) + ")…");
+    auto bus = bus_;
+    UpdateInfo info = upd_info_;
+    net_thread_ = std::thread([bus, info, token] { do_download_worker(bus, info, token); });
+    kick();
+}
+
+void AppUi::Impl::cancel_download() {
+    if (upd_state_ == UpdState::Downloading && net_cancel_) {
+        net_cancel_->store(true);
+        dl_cancelling_ = true;
+        kick();
+    }
+}
+
+// ============================================================================
+// Event handling
+// ============================================================================
+void AppUi::Impl::drain_events() {
+    Ev e;
+    while (bus_->pop(e)) handle_event(e);
+    kick();
+}
+
+void AppUi::Impl::handle_event(const Ev& e) {
+    switch (e.type) {
+        case Ev::Type::Log: add_log(e.level, e.msg); break;
+        case Ev::Type::Device: on_device(e); break;
+        case Ev::Type::ResetStage: on_reset_stage(e); break;
+        case Ev::Type::ResetDone: on_reset_done(e); break;
+        case Ev::Type::WatchDone: on_watch_done(e); break;
+        case Ev::Type::BackupScan: on_backup_scan(e); break;
+        case Ev::Type::UpdateCheckEv: on_update_check(e); break;
+        case Ev::Type::UpdateProgress: on_update_progress(e); break;
+        case Ev::Type::UpdateDownload: on_update_download(e); break;
+    }
+}
+
+void AppUi::Impl::on_device(const Ev& e) {
+    bool was_connected = dev_.connected;
+    dev_.connecting = false;
+    dev_.connected = e.dev_connected;
+    dev_.error = e.error;
+    if (e.dev_connected) {
+        dev_.serial = e.serial;
+        dev_.su = e.su;
+        dev_.android_id = e.android_id;
+        if (e.cards_valid) {
+            for (int i = 0; i < 2; ++i) {
+                std::string old_uid = cards_[i].guest.uid;
+                bool had_uid = cards_[i].installed && cards_[i].guest.found();
+                cards_[i].installed = e.cards[i].installed;
+                cards_[i].version = e.cards[i].version;
+                cards_[i].guest = e.cards[i].guest;
+                // Flash the value when a new guest ID appears.
+                if (cards_[i].installed && cards_[i].guest.found() &&
+                    (!had_uid || cards_[i].guest.uid != old_uid)) {
+                    guest_changed_[i] = mono_now();
+                }
+            }
+        }
+        if (e.dev) {
+            std::lock_guard<std::mutex> lk(dev_mu_);
+            device_ = e.dev;
+        }
+        add_log("ok", "Emulator connected: " + dev_.serial + " (root: " + dev_.su + ")");
+        for (int i = 0; i < 2; ++i) {
+            const auto& app = installed_apps()[i];
+            if (!cards_[i].installed) {
+                add_log("warn", app.name + " is not installed on this emulator.");
+                continue;
+            }
+            std::string line = app.name;
+            if (!cards_[i].version.empty()) line += " v" + cards_[i].version;
+            if (cards_[i].guest.found())
+                line += " — current guest ID " + cards_[i].guest.uid;
+            else
+                line += " — no guest ID stored yet";
+            add_log("info", line);
+        }
+        if (!was_connected) {
+            if (!refreshed_ok_once_) {
+                toast(1, "Emulator connected — ready");
+                refreshed_ok_once_ = true;
+            } else {
+                toast(1, "Emulator connected");
+            }
+        }
+    } else {
+        if (watch_active_) {
+            cancel_watch();
+        }
+        if (was_connected)
+            add_log("warn", "Emulator connection lost: " + e.error);
+        else
+            add_log("warn", "Emulator not connected: " + e.error);
+        if (!refreshed_ok_once_ && connect_attempts_ == 0)
+            toast(2, "Emulator not connected — start MSI App Player / BlueStacks and press Refresh");
+        else if (was_connected)
+            toast(2, "Emulator disconnected");
+    }
+    ++connect_attempts_;
+    kick();
+}
+
+void AppUi::Impl::on_reset_stage(const Ev& e) {
+    if (e.idx != busy_idx_) return;
+    busy_stage_ = e.stage;
+    busy_label_ = e.label;
+    add_log("step", e.label);
+    kick();
+}
+
+void AppUi::Impl::on_reset_done(const Ev& e) {
+    if (e.idx != busy_idx_) return;
+    busy_idx_ = -1;
+    busy_label_.clear();
+    reset_running_.store(false);
+    if (e.cards_valid) {
+        for (int i = 0; i < 2; ++i) {
+            cards_[i].installed = e.cards[i].installed;
+            cards_[i].version = e.cards[i].version;
+            cards_[i].guest = e.cards[i].guest;
+        }
+    }
+    if (e.dev) {
+        std::lock_guard<std::mutex> lk(dev_mu_);
+        device_ = e.dev;
+        dev_.connected = true;
+        dev_.connecting = false;
+        dev_.serial = e.serial;
+        dev_.su = e.su;
+    }
+    if (!e.android_id.empty()) dev_.android_id = e.android_id;
+    if (e.ok) {
+        backups_ = e.backups;
+        backup_error_.clear();
+        if (e.fail_kind == 0) {
+            std::string msg = "Guest reset complete — backup verified (";
+            msg += e.backup_files > 0 ? std::to_string(e.backup_files) + " files, " + format_bytes(e.backup_bytes) : format_bytes(e.backup_bytes);
+            msg += ")";
+            toast(1, msg);
+        }
+        if (cfg_.auto_open_game) start_watch(e.idx, e.old_uid);
+    } else if (e.fail_kind == 1) {
+        toast(3, "Backup failed — reset cancelled. Nothing was changed.");
+    } else {
+        toast(3, "Reset failed: " + ellipsize_end(e.error, 70));
+    }
+    kick();
+}
+
+void AppUi::Impl::on_watch_done(const Ev& e) {
+    if (e.watch_gen != watch_gen_) return;
+    watch_active_ = false;
+    const AppDef& app = installed_apps()[e.idx == 1 ? 1 : 0];
+    switch (e.watch_status) {
+        case 0:
+            cards_[e.idx == 1 ? 1 : 0].guest = e.guest;
+            add_log("ok", app.name + ": new guest ID created → " + e.guest.uid);
+            toast(1, app.name + " guest ID: " + e.guest.uid);
+            break;
+        case 1:
+            add_log("warn", app.name + ": guest ID is still " + e.guest.uid + " — open the game and sign in as guest to finish.");
+            toast(2, "Still the same guest ID — sign in as guest in the game");
+            break;
+        case 2:
+            add_log("warn", app.name + ": timed out waiting for a new guest ID — open the game and sign in as guest to finish.");
+            toast(2, "Waiting for the new guest ID — open the game and log in as guest");
+            break;
+        case 4:
+            toast(2, "Could not open the game automatically — start it manually");
+            break;
+        default: break;
+    }
+    kick();
+}
+
+void AppUi::Impl::on_backup_scan(const Ev& e) {
+    backup_scanning_ = false;
+    if (!e.scan_error.empty()) {
+        backup_error_ = e.scan_error;
+        add_log("warn", "Backup folder scan failed: " + e.scan_error);
+    } else {
+        backups_ = e.backups;
+        backup_error_.clear();
+    }
+    kick();
+}
+
+void AppUi::Impl::on_update_check(const Ev& e) {
+    net_busy_ = false;
+    upd_ever_checked_ = true;
+    upd_error_.clear();
+    switch (e.check.status) {
+        case UpdateCheckStatus::UpdateAvailable:
+            upd_state_ = UpdState::Available;
+            upd_info_ = e.check.info;
+            update_available_ = true;
+            add_log("ok", "Update available: v" + upd_info_.version + " (installed v" + current_version() + ", " + format_bytes(upd_info_.size) + ")");
+            if (!is_update_dismissed(upd_info_.version)) toast(0, "Update " + upd_info_.version + " is available");
+            break;
+        case UpdateCheckStatus::UpToDate:
+            upd_state_ = UpdState::UpToDate;
+            upd_info_ = UpdateInfo{};
+            update_available_ = false;
+            add_log("ok", "You are up to date (v" + current_version() + ").");
+            break;
+        case UpdateCheckStatus::NotConfigured:
+            upd_state_ = UpdState::NotConfigured;
+            upd_error_ = e.check.error;
+            update_available_ = false;
+            if (e.manual) add_log("info", "Update check skipped: no update server is configured.");
+            break;
+        default:
+            upd_state_ = UpdState::Error;
+            upd_error_ = e.check.error.empty() ? "Update check failed" : e.check.error;
+            update_available_ = false;
+            add_log(e.manual ? "error" : "warn", "Update check failed: " + upd_error_);
+            break;
+    }
+    kick();
+}
+
+void AppUi::Impl::on_update_progress(const Ev& e) {
+    dl_received_ = e.dl_received;
+    dl_total_ = e.dl_total;
+    download_progress_ = dl_total_ > 0 ? clampf(static_cast<float>(static_cast<double>(dl_received_) / static_cast<double>(dl_total_)), 0.0f, 1.0f) : 0.0f;
+    kick();
+}
+
+void AppUi::Impl::on_update_download(const Ev& e) {
+    net_busy_ = false;
+    dl_cancelling_ = false;
+    if (e.dl_ok) {
+        add_log("ok", "Update v" + upd_info_.version + " downloaded and verified (SHA-256 matches the signed manifest).");
+        std::string err;
+        if (launch_updater(upd_info_, e.dl_path, &err)) {
+            add_log("ok", "Restarting into v" + upd_info_.version + "…");
+            write_update_log("UI: update v" + upd_info_.version + " verified; launching updater");
+            closing_for_update_ = true;
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        } else {
+            upd_state_ = UpdState::Available;
+            upd_error_ = "Could not start the updater: " + err;
+            add_log("error", "Update launch failed: " + err);
+            toast(3, "Could not start the updater");
+        }
+    } else if (e.dl_cancelled) {
+        upd_state_ = UpdState::Available;
+        upd_error_.clear();
+        add_log("info", "Update download cancelled.");
+    } else {
+        upd_state_ = UpdState::Available;
+        upd_error_ = e.dl_err.empty() ? "Download failed" : e.dl_err;
+        add_log("error", "Update download failed: " + upd_error_);
+        toast(3, "Update download failed");
+    }
+    kick();
+}
+
+// ============================================================================
+// User actions
+// ============================================================================
+void AppUi::Impl::open_modal(Modal m) {
+    modal_ = m;
+    modal_anim_ = 0.0f;
+    hot_ = 0;
+    active_press_ = 0;
+    kick();
+}
+
+void AppUi::Impl::close_modal() {
+    if (modal_ == Modal::None) return;
+    if (modal_ == Modal::Updates && upd_state_ == UpdState::Downloading) return;
+    modal_ = Modal::None;
+    modal_anim_ = 0.0f;
+    set_focus_ = 0;
+    set_sel_all_ = false;
+    high_surrogate_ = 0;
+    hot_ = 0;
+    active_press_ = 0;
+    kick();
+}
+
+void AppUi::Impl::open_settings_modal() {
+    set_backup_dir_ = path_utf8(effective_backup_dir(cfg_));
+    set_update_url_ = cfg_.update_url;
+    set_auto_check_ = cfg_.auto_check_updates;
+    set_auto_open_ = cfg_.auto_open_game;
+    set_rotate_ = cfg_.rotate_gaid;
+    set_error_.clear();
+    set_focus_ = 0;
+    set_caret_ = set_update_url_.size();
+    url_text_scroll_ = 0.0f;
+    set_sel_all_ = false;
+    high_surrogate_ = 0;
+    open_modal(Modal::Settings);
+}
+
+void AppUi::Impl::open_updates_modal() {
+    open_modal(Modal::Updates);
+    if (upd_state_ == UpdState::Idle) start_update_check(true);
+}
+
+void AppUi::Impl::request_inject(int idx) {
+    if (busy_idx_ >= 0 || dev_.connecting || modal_ != Modal::None) return;
+    const AppDef& app = installed_apps()[idx];
+    if (!dev_.connected) {
+        toast(2, "Emulator not connected — start it and press Refresh first");
+        return;
+    }
+    if (!cards_[idx].installed) {
+        toast(2, app.name + " is not installed on this emulator");
+        return;
+    }
+    confirm_idx_ = idx;
+    open_modal(Modal::Confirm);
+}
+
+void AppUi::Impl::toggle_cfg_auto_open() {
+    cfg_.auto_open_game = !cfg_.auto_open_game;
+    std::string err;
+    if (!cfg_.save(&err)) {
+        add_log("warn", "Could not save settings: " + err);
+        toast(2, "Could not save settings");
+    }
+    add_log("info", std::string("Auto-open game after reset: ") + (cfg_.auto_open_game ? "On" : "Off"));
+    kick();
+}
+
+void AppUi::Impl::toggle_cfg_rotate() {
+    cfg_.rotate_gaid = !cfg_.rotate_gaid;
+    std::string err;
+    if (!cfg_.save(&err)) {
+        add_log("warn", "Could not save settings: " + err);
+        toast(2, "Could not save settings");
+    }
+    add_log("info", std::string("Rotate advertising ID (GAID) on reset: ") + (cfg_.rotate_gaid ? "On" : "Off"));
+    kick();
+}
+
+void AppUi::Impl::save_settings() {
+    std::string url = trim(set_update_url_);
+    std::string new_bdir = trim(set_backup_dir_);
+    if (new_bdir.empty()) {
+        set_error_ = "Choose a backup folder.";
+        kick();
+        return;
+    }
+    std::string why;
+    if (!url.empty() && !is_valid_update_url(url, &why)) {
+        set_error_ = why;
+        kick();
+        return;
+    }
+    AppConfig old = cfg_;
+    cfg_.backup_dir = new_bdir;
+    cfg_.update_url = url;
+    cfg_.auto_check_updates = set_auto_check_;
+    cfg_.auto_open_game = set_auto_open_;
+    cfg_.rotate_gaid = set_rotate_;
+    std::string err;
+    if (!cfg_.save(&err)) {
+        cfg_ = old;
+        set_error_ = err.empty() ? "Could not save settings." : err;
+        add_log("error", "Could not save settings: " + set_error_);
+        kick();
+        return;
+    }
+    backup_dir_ = effective_backup_dir(cfg_);
+    update_url_ = effective_update_url(cfg_);
+    bool url_changed = trim(old.update_url) != cfg_.update_url;
+    bool bdir_changed = old.backup_dir != cfg_.backup_dir;
+    close_modal();
+    add_log("ok", "Settings saved (backup folder: " + path_utf8(backup_dir_) + ").");
+    toast(1, "Settings saved");
+    if (bdir_changed) start_scan();
+    if (url_changed) {
+        update_available_ = false;
+        upd_state_ = UpdState::Idle;
+        upd_error_.clear();
+        upd_info_ = UpdateInfo{};
+        upd_ever_checked_ = false;
+        if (cfg_.auto_check_updates && !update_url_.empty()) start_update_check(false);
+    }
+}
+
+void AppUi::Impl::browse_folder() {
+    ComPtr<IFileOpenDialog> dlg;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IFileOpenDialog),
+                                  reinterpret_cast<void**>(dlg.GetAddressOf()));
+    if (FAILED(hr)) {
+        set_error_ = "The folder picker is not available on this system.";
+        kick();
+        return;
+    }
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dlg->SetTitle(L"Choose the Backup folder");
+    if (!set_backup_dir_.empty() && dir_exists(path_from_utf8(set_backup_dir_))) {
+        ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(path_from_utf8(set_backup_dir_).c_str(), nullptr, __uuidof(IShellItem),
+                                                  reinterpret_cast<void**>(folder.GetAddressOf())))) {
+            dlg->SetFolder(folder.Get());
+        }
+    }
+    if (SUCCEEDED(dlg->Show(hwnd_))) {
+        ComPtr<IShellItem> item;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+                set_backup_dir_ = wide_to_utf8(p);
+                CoTaskMemFree(p);
+                set_error_.clear();
+            }
+        }
+    }
+    set_focus_ = 0;
+    hot_ = 0;
+    kick();
+}
+
+void AppUi::Impl::dismiss_update() {
+    if (upd_info_.version.empty()) return;
+    if (!is_update_dismissed(upd_info_.version)) {
+        cfg_.dismissed_updates.push_back(upd_info_.version);
+        std::string err;
+        if (!cfg_.save(&err)) add_log("warn", "Could not save settings: " + err);
+    }
+    add_log("info", "Update v" + upd_info_.version + " hidden until a newer version is published.");
+    kick();
+}
+
+void AppUi::Impl::open_backup_folder(const std::string& dir) {
+    fs::path p = path_from_utf8(dir);
+    if (!ensure_dir(p)) {
+        add_log("error", "Cannot create the backup folder: " + dir);
+        toast(3, "Cannot create the backup folder");
+        return;
+    }
+    shell_open(p);
+}
+
+void AppUi::Impl::copy_log() {
+    if (log_.empty()) return;
+    std::string text;
+    for (const auto& e : log_) {
+        text += "[" + e.time + "] ";
+        text += level_name(e.level);
+        text += "  " + e.msg + "\r\n";
+    }
+    copy_to_clipboard(hwnd_, text);
+    toast(0, "Activity log copied to clipboard");
+}
+
+void AppUi::Impl::clear_log() {
+    if (log_.empty()) return;
+    log_.clear();
+    ++log_version_;
+    log_scroll_from_bottom_ = 0.0f;
+    log_scroll_view_ = 0.0f;
+    kick();
+}
+
+void AppUi::Impl::url_insert(const std::string& t) {
+    if (set_caret_ > set_update_url_.size()) set_caret_ = set_update_url_.size();
+    if (set_update_url_.size() + t.size() > 800) return;
+    set_update_url_.insert(set_caret_, t);
+    set_caret_ += t.size();
+    set_error_.clear();
+    kick();
+}
+
+void AppUi::Impl::paste_url() {
+    if (!OpenClipboard(hwnd_)) return;
+    std::string text;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) {
+            text = wide_to_utf8(p);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    std::string clean;
+    for (char ch : text) {
+        if (ch != '\r' && ch != '\n' && ch != '\t') clean.push_back(ch);
+    }
+    clean = trim(clean);
+    if (!clean.empty()) url_insert(clean);
+}
+
+void AppUi::Impl::on_click(int id) {
+    if (id == ID_MODAL_BLOCK || id == ID_NONE) return;
+    if (modal_ == Modal::Settings && id != ID_SETTINGS_URL) set_focus_ = 0;
+
+    switch (id) {
+        // ---- title bar
+        case ID_TITLE_MIN: ShowWindow(hwnd_, SW_MINIMIZE); return;
+        case ID_TITLE_MAX: ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE); return;
+        case ID_TITLE_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
+
+        // ---- main controls
+        case ID_REFRESH:
+            if (busy_idx_ < 0 && !dev_.connecting) start_connect();
+            return;
+        case ID_INJECT_FFMAX:
+            if (modal_ == Modal::None) request_inject(0);
+            return;
+        case ID_INJECT_FF:
+            if (modal_ == Modal::None) request_inject(1);
+            return;
+        case ID_TOGGLE_AUTOOPEN:
+            if (modal_ == Modal::None) toggle_cfg_auto_open();
+            return;
+        case ID_TOGGLE_ROTATE:
+            if (modal_ == Modal::None) toggle_cfg_rotate();
+            return;
+        case ID_BACKUP_FOLDER:
+            if (modal_ == Modal::None) open_backup_folder(path_utf8(effective_backup_dir(cfg_)));
+            return;
+        case ID_SETTINGS:
+            if (modal_ == Modal::None) open_settings_modal();
+            return;
+        case ID_CHECK_UPDATES:
+            if (modal_ == Modal::None) open_updates_modal();
+            return;
+        case ID_BANNER_INSTALL:
+            if (modal_ == Modal::None) open_modal(Modal::Updates);
+            return;
+        case ID_BANNER_LATER:
+            if (modal_ == Modal::None) dismiss_update();
+            return;
+        case ID_COPY_LOG:
+            if (modal_ == Modal::None) copy_log();
+            return;
+        case ID_CLEAR_LOG:
+            if (modal_ == Modal::None) clear_log();
+            return;
+
+        // ---- modal backdrop
+        case ID_MODAL_BACKDROP:
+            close_modal();
+            return;
+
+        // ---- confirm modal
+        case ID_CONFIRM_CANCEL:
+            close_modal();
+            return;
+        case ID_CONFIRM_OK: {
+            int idx = confirm_idx_ == 1 ? 1 : 0;
+            modal_ = Modal::None;
+            modal_anim_ = 0.0f;
+            add_log("info", std::string("INJECT requested for ") + installed_apps()[idx].name + " — starting with a verified backup.");
+            start_reset(idx);
+            return;
+        }
+
+        // ---- settings modal
+        case ID_SETTINGS_CLOSE:
+        case ID_SETTINGS_CANCEL:
+            close_modal();
+            return;
+        case ID_SETTINGS_BROWSE:
+            browse_folder();
+            return;
+        case ID_SETTINGS_OPEN_BACKUP:
+            if (!set_backup_dir_.empty() && dir_exists(path_from_utf8(set_backup_dir_)))
+                shell_open(path_from_utf8(set_backup_dir_));
+            else
+                toast(2, "That backup folder does not exist yet");
+            return;
+        case ID_SETTINGS_URL: {
+            if (modal_ != Modal::Settings) return;
+            set_focus_ = 1;
+            TextStyle ist = mk(12.5f, 400, "Segoe UI");
+            float inner_x = url_input_rect_.l + 12.0f;
+            float inner_w = url_input_rect_.w() - 24.0f;
+            float rel = mouse_x_ - inner_x + url_text_scroll_;
+            set_caret_ = canvas_.hit_text_index(set_update_url_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_SETTINGS_AUTOCHECK:
+            set_auto_check_ = !set_auto_check_;
+            set_error_.clear();
+            kick();
+            return;
+        case ID_SETTINGS_AUTOOPEN:
+            set_auto_open_ = !set_auto_open_;
+            set_error_.clear();
+            kick();
+            return;
+        case ID_SETTINGS_ROTATE:
+            set_rotate_ = !set_rotate_;
+            set_error_.clear();
+            kick();
+            return;
+        case ID_SETTINGS_SAVE:
+            save_settings();
+            return;
+
+        // ---- updates modal
+        case ID_UPDATES_CLOSE:
+            close_modal();
+            return;
+        case ID_UPDATES_RETRY:
+            if (!net_busy_) start_update_check(true);
+            return;
+        case ID_UPDATES_INSTALL:
+            start_download();
+            return;
+        case ID_UPDATES_CANCEL_DOWNLOAD:
+            cancel_download();
+            return;
+        case ID_UPDATES_OPEN_SETTINGS:
+            open_settings_modal();
+            return;
+        default:
+            return;
+    }
+}
+
+}  // namespace ui

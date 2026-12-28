@@ -1,0 +1,13 @@
+# Build output and local release staging
+/build/
+/dist/
+/feed/
+/update_url.txt
+__pycache__/
+*.pyc
+
+# Never publish the update signing private key
+tools/keys/release_private_key.pem
+
+# Local IDE/agent workspace data
+/.qoder/
