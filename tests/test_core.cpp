@@ -224,10 +224,60 @@ static void test_backup() {
         CHECK_EQ(list[0].name, std::string("com.dts.freefiremax_8621313131_20261227-010203"));
         CHECK(list[0].verified && !list[0].legacy);
         CHECK_EQ(list[0].guest_uid, std::string("8621313131"));
+        CHECK_EQ(list[0].guest_password, std::string("pw"));
+        CHECK_EQ(list[0].app_name, std::string("Free Fire MAX"));
+        CHECK_EQ(list[0].created_at, std::string("2026-12-27T01:02:03"));
         CHECK(list[1].legacy);
         CHECK_EQ(list[1].guest_uid, std::string("8616304796"));
+        CHECK(list[1].guest_password.empty());
     }
     remove_all_quiet(root);
+}
+
+static void test_old_guest_validation() {
+    BackupRecord rec;
+    rec.schema = 2;
+    rec.app_name = "Free Fire MAX";
+    rec.package = "com.dts.freefiremax";
+    rec.guest_uid = "8631300604";
+    rec.guest_password = "ACE5AF36D1124F7FEC8A4FEE15EEA759DA654FE338ECCA8F46011E0CC850C52F";
+    std::string why;
+
+    // Matching game, UID and password is accepted.
+    CHECK(validate_old_guest(rec, "com.dts.freefiremax", "8631300604", rec.guest_password, &why));
+    // A password is optional: an empty wanted password still matches.
+    CHECK(validate_old_guest(rec, "com.dts.freefiremax", "8631300604", "", &why));
+    // An empty backup password cannot be compared, so any wanted password is accepted.
+    {
+        BackupRecord no_pw = rec;
+        no_pw.guest_password.clear();
+        CHECK(validate_old_guest(no_pw, "com.dts.freefiremax", "8631300604", "anything", &why));
+    }
+    // Wrong game is rejected with a readable reason.
+    CHECK(!validate_old_guest(rec, "com.dts.freefireth", "8631300604", "", &why));
+    CHECK(why.find("Free Fire MAX") != std::string::npos);
+    // Wrong UID is rejected.
+    CHECK(!validate_old_guest(rec, "com.dts.freefiremax", "8621313131", "", &why));
+    CHECK(why.find("8631300604") != std::string::npos);
+    // Wrong password is rejected.
+    CHECK(!validate_old_guest(rec, "com.dts.freefiremax", "8631300604", "WRONGPW", &why));
+    CHECK(why.find("password") != std::string::npos);
+    // Backups without a guest ID or from an older schema cannot be used.
+    {
+        BackupRecord no_guest = rec;
+        no_guest.guest_uid.clear();
+        CHECK(!validate_old_guest(no_guest, "com.dts.freefiremax", "", "", &why));
+    }
+    {
+        BackupRecord old_schema = rec;
+        old_schema.schema = 1;
+        CHECK(!validate_old_guest(old_schema, "com.dts.freefiremax", "8631300604", "", &why));
+    }
+    {
+        BackupRecord no_pkg = rec;
+        no_pkg.package.clear();
+        CHECK(!validate_old_guest(no_pkg, "com.dts.freefiremax", "8631300604", "", &why));
+    }
 }
 
 static void test_device_parsers() {
@@ -359,6 +409,7 @@ int main(int argc, char** argv) {
     test_versions_urls();
     test_manifest(data_dir);
     test_backup();
+    test_old_guest_validation();
     test_device_parsers();
     test_config();
     test_helpers();

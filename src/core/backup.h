@@ -45,12 +45,20 @@ struct BackupSummary {
     std::string name;
     std::string path;
     std::string package;
+    std::string app_name;
     std::string guest_uid;
+    std::string guest_password;
     std::string created_at;
     int64_t created_unix = 0;
     bool legacy = false;
     bool verified = false;
 };
+
+// Checks that a verified backup record belongs to `package` and can log in to
+// the guest ID (and password, when given).  Returns false with a readable
+// reason when the ids do not match.
+bool validate_old_guest(const BackupRecord& rec, const std::string& package, const std::string& wanted_uid,
+                        const std::string& wanted_password, std::string* error = nullptr);
 
 std::string backup_manifest_json(const BackupRecord& rec);
 std::string backup_info_json(const BackupRecord& rec);

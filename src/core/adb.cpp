@@ -146,6 +146,11 @@ Adb::Result Adb::pull(const std::string& serial, const std::string& remote, cons
     return run({"-s", serial, "pull", remote, path_utf8(local)}, timeout_ms);
 }
 
+Adb::Result Adb::push(const std::string& serial, const std::filesystem::path& local, const std::string& remote,
+                      int timeout_ms) {
+    return run({"-s", serial, "push", path_utf8(local), remote}, timeout_ms);
+}
+
 std::optional<std::string> find_adb() {
     for (const char* env_name : {"FFGR_ADB", "FFG_ADB"}) {
         if (auto v = get_env(env_name); v && !v->empty()) {
@@ -826,6 +831,202 @@ ResetResult Device::reset_guest(const std::string& pkg, bool rotate_gaid, const 
 
     say("ok", "Guest reset complete");
     stage(ResetStage::Done, "Guest reset complete");
+    return result;
+}
+
+OldLoginResult Device::login_old_guest(const OldLoginRequest& req, const LogFn& log,
+                                       const std::function<void(const std::string& stage)>& stage) {
+    auto say = [&](const std::string& level, const std::string& msg) {
+        if (log) log(level, msg);
+    };
+    auto step = [&](const std::string& label) {
+        if (stage) stage(label);
+    };
+    const std::string& pkg = req.package;
+    if (!package_installed(pkg)) throw CoreError(pkg + " is not installed on this emulator");
+    if (req.backups_root.empty()) throw BackupError("Backup folder is not configured");
+
+    step("Verifying the saved guest backup...");
+    if (!file_exists(req.backup_dir / L"backup_manifest.json")) {
+        throw BackupError("Legacy backups (info.json only) cannot be restored. Create a new backup first.");
+    }
+    auto verify = verify_backup_dir(req.backup_dir);
+    if (!verify.ok) throw BackupError("Backup verification failed: " + verify.error);
+    const BackupRecord& rec = verify.record;
+    std::string why;
+    if (!validate_old_guest(rec, pkg, req.guest_uid, req.guest_password, &why)) throw BackupError(why);
+    const std::string target_uid = rec.guest_uid;
+    say("ok", "Backup verified for guest ID " + target_uid + " (" + std::to_string(verify.files_checked) +
+                  " files, " + format_bytes(verify.total_bytes) + ")");
+
+    OldLoginResult result;
+    result.previous_guest = get_guest(pkg);
+    std::string android_id_before;
+    try {
+        android_id_before = to_lower(trim(android_id()));
+    } catch (...) {
+    }
+
+    // 1) safety backup of whatever guest is logged in right now
+    step("Creating a safety backup of the current guest...");
+    {
+        fs::path safety = backup(pkg, req.app_name, req.backups_root, req.app_version, log);
+        result.safety_backup = path_utf8(safety);
+        say("ok", "Safety backup saved: " + result.safety_backup);
+    }
+
+    // 2) stop the game
+    step("Stopping the game...");
+    sh("am force-stop " + pkg);
+    std::this_thread::sleep_for(1s);
+
+    // 3) remove stale Garena account rows so the game cannot pick the current guest
+    std::vector<AccountRow> acct_rows;
+    try {
+        acct_rows = garena_rows_for_pkg(pkg);
+    } catch (...) {
+    }
+    if (!acct_rows.empty()) {
+        std::set<std::string> names;
+        for (const auto& r : acct_rows) names.insert(r.name);
+        say("info", "Clearing the saved Garena account row (" + join(std::vector<std::string>(names.begin(), names.end()), ", ") +
+                        ") and restarting the Android framework...");
+        step("Clearing the saved Garena account...");
+        restart_framework([&]() {
+            auto removed = delete_garena_accounts(pkg);
+            result.accounts_removed.insert(result.accounts_removed.end(), removed.begin(), removed.end());
+        });
+        // never let the framework restart rotate the Android ID
+        if (!android_id_before.empty()) {
+            std::string cur;
+            try {
+                cur = to_lower(trim(android_id()));
+            } catch (...) {
+            }
+            if (cur != android_id_before) {
+                say("warn", "Android ID changed after the framework restart - restoring the original value...");
+                if (restore_android_id(android_id_before)) {
+                    say("ok", "Android ID restored: " + android_id_before);
+                } else {
+                    say("error", "Could not restore the Android ID (expected " + android_id_before + ")");
+                }
+            }
+        }
+        auto left = garena_rows_for_pkg(pkg);
+        if (!left.empty()) throw CoreError("Could not remove the saved Garena account from Android AccountManager");
+    } else {
+        say("info", "No Garena account stored in Android AccountManager");
+    }
+
+    // 4) push the backup files to a temp folder on the device
+    const std::string token = "ffg_login_" + random_hex(6);
+    const std::string tmp_prefix = "/data/local/tmp/" + token;
+    const std::string remote_tar = tmp_prefix + ".tgz";
+    const std::string stage_dir = tmp_prefix + "_stage";
+    const std::string old_dir = tmp_prefix + "_old";
+
+    struct TempGuard {
+        Device* dev;
+        std::string tar, stage, old;
+        std::vector<std::string> files;
+        ~TempGuard() {
+            try {
+                std::string cmd = "rm -f " + tar;
+                for (const auto& f : files) cmd += " " + f;
+                cmd += "; rm -rf " + stage + " " + old;
+                dev->root_sh(cmd, 20000);
+            } catch (...) {
+            }
+        }
+    } guard{this, remote_tar, stage_dir, old_dir, {}};
+
+    step("Copying the backup to the emulator...");
+    fs::path local_tar = req.backup_dir / L"shared_prefs.tar.gz";
+    {
+        auto bytes = read_file_bytes(local_tar);
+        if (!bytes || bytes->size() < 16 || (*bytes)[0] != 0x1F || (*bytes)[1] != 0x8B) {
+            throw BackupError("shared_prefs.tar.gz in the backup is not a valid gzip archive");
+        }
+    }
+    auto push_tar = adb_->push(serial_, local_tar, remote_tar, 120000);
+    if (push_tar.rc != 0) throw CoreError("Could not copy shared_prefs.tar.gz to the emulator: " + trim(push_tar.err));
+    root_sh("chmod 644 " + remote_tar, 15000);
+
+    // Make sure the archive only contains expected shared_prefs entries.
+    auto listing = root_sh("tar -tzf " + remote_tar, 30000);
+    if (listing.rc != 0 || trim(listing.out).empty()) {
+        throw BackupError("The preferences archive is unreadable on the emulator");
+    }
+    for (const auto& raw : split_lines(listing.out)) {
+        std::string e = trim(raw);
+        if (e.empty()) continue;
+        if (starts_with(e, "./")) e = e.substr(2);
+        if (!starts_with(e, "shared_prefs/") || e.find("..") != std::string::npos) {
+            throw BackupError("Unexpected entry in shared_prefs archive: " + e);
+        }
+    }
+
+    // 5) restore shared-storage guest*.dat copies first (non-fatal warnings only)
+    step("Restoring shared-storage guest files...");
+    fs::path ext_dir = req.backup_dir / L"garena_ext";
+    if (dir_exists(ext_dir)) {
+        for (const auto& f : rec.files) {
+            if (!starts_with(f.path, "garena_ext/")) continue;
+            std::string name = f.path.substr(std::string("garena_ext/").size());
+            if (name.empty() || name != sanitize_component(name)) continue;
+            fs::path local = ext_dir / path_from_utf8(name);
+            if (!file_exists(local)) continue;
+            std::string rtmp = tmp_prefix + "_" + name;
+            auto push_ext = adb_->push(serial_, local, rtmp, 60000);
+            if (push_ext.rc != 0) {
+                say("warn", "Could not copy garena_ext/" + name + " to the emulator");
+                continue;
+            }
+            guard.files.push_back(rtmp);
+            std::string cmd = std::string("mkdir -p ") + kExtGuestDir + "; cp " + rtmp + " " + kExtGuestDir + "/" + name +
+                              " || exit 21; O=$(stat -c %u:%g " + kExtGuestDir + "); chown $O " + kExtGuestDir + "/" + name +
+                              " 2>/dev/null; chmod 660 " + kExtGuestDir + "/" + name +
+                              "; restorecon " + kExtGuestDir + "/" + name + " 2>/dev/null; exit 0";
+            auto r = root_sh(cmd, 20000);
+            if (r.rc != 0) {
+                say("warn", "Could not restore shared-storage file " + name);
+            } else {
+                say("ok", "Restored shared-storage file: " + name);
+            }
+        }
+    }
+
+    // 6) atomically swap shared_prefs with the backed up copy (rollback on failure)
+    step("Restoring guest preferences...");
+    {
+        std::string cmd = "D=/data/data/" + pkg + "; T=" + tmp_prefix +
+                          "; OWNER=$(stat -c %u:%g $D); rm -rf ${T}_stage ${T}_old; mkdir -p ${T}_stage; "
+                          "tar -xzf ${T}.tgz -C ${T}_stage || exit 11; test -d ${T}_stage/shared_prefs || exit 12; "
+                          "if [ -d $D/shared_prefs ]; then mv $D/shared_prefs ${T}_old || exit 13; fi; "
+                          "if ! mv ${T}_stage/shared_prefs $D/shared_prefs; then "
+                          "if [ -d ${T}_old ]; then mv ${T}_old $D/shared_prefs; fi; exit 14; fi; "
+                          "if ! chown -R $OWNER $D/shared_prefs; then rm -rf $D/shared_prefs; "
+                          "if [ -d ${T}_old ]; then mv ${T}_old $D/shared_prefs; fi; exit 15; fi; "
+                          "chmod 771 $D/shared_prefs; find $D/shared_prefs -type d -exec chmod 771 {} +; "
+                          "find $D/shared_prefs -type f -exec chmod 660 {} +; "
+                          "restorecon -R $D/shared_prefs 2>/dev/null; exit 0";
+        auto r = root_sh(cmd, 90000);
+        if (r.rc != 0) {
+            throw CoreError("Could not restore shared_prefs on the emulator (code " + std::to_string(r.rc) + ")" +
+                            (trim(r.err).empty() ? "" : ": " + trim(r.err)));
+        }
+        say("ok", "Guest preferences restored from backup");
+    }
+
+    // 7) confirm the restored prefs read back as the wanted guest ID
+    step("Verifying the restored guest ID...");
+    result.restored_guest = get_guest(pkg);
+    if (result.restored_guest.uid != target_uid) {
+        throw CoreError("Restored preferences show guest ID " +
+                        (result.restored_guest.uid.empty() ? std::string("(none)") : result.restored_guest.uid) +
+                        " instead of " + target_uid);
+    }
+    say("ok", "Restored guest ID verified: " + result.restored_guest.uid);
     return result;
 }
 

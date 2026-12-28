@@ -81,6 +81,23 @@ struct ResetResult {
     bool playerprefs_cleaned = false;
 };
 
+struct OldLoginRequest {
+    std::string package;
+    std::string app_name;
+    std::string guest_uid;       // guest ID to log back in to (matches the backup)
+    std::string guest_password;  // optional; checked against the backup when given
+    std::filesystem::path backup_dir;
+    std::filesystem::path backups_root;  // where the safety backup of the current guest is stored
+    std::string app_version;
+};
+
+struct OldLoginResult {
+    GuestInfo previous_guest;
+    GuestInfo restored_guest;
+    std::string safety_backup;
+    std::vector<std::string> accounts_removed;
+};
+
 enum class WatchStatus { New, Same, Timeout, Cancelled };
 
 struct WatchResult {
@@ -112,6 +129,8 @@ public:
     };
     RawResult exec_out(const std::string& serial, const std::string& cmd, int timeout_ms = 120000);
     Result pull(const std::string& serial, const std::string& remote, const std::filesystem::path& local,
+                int timeout_ms = 120000);
+    Result push(const std::string& serial, const std::filesystem::path& local, const std::string& remote,
                 int timeout_ms = 120000);
 
     static std::vector<std::pair<std::string, std::string>> parse_devices(const std::string& out);
@@ -152,6 +171,14 @@ public:
     // Selectively resets the guest login.  The Android ID is never modified;
     // `rotate_gaid` optionally gives Google Play services a fresh ad ID.
     ResetResult reset_guest(const std::string& pkg, bool rotate_gaid, const ResetCallbacks& cb = {});
+
+    // Logs back in to a guest ID saved in a verified backup folder.  The
+    // current guest is backed up first, stale Garena account rows are removed
+    // (Android ID protected), then the saved shared_prefs + guest*.dat files
+    // are restored so the game opens with the old guest ID.  Does not launch
+    // the game (the caller launches + watches).
+    OldLoginResult login_old_guest(const OldLoginRequest& req, const LogFn& log = {},
+                                   const std::function<void(const std::string& stage)>& stage = {});
 
     bool launch(const std::string& pkg);
     WatchResult wait_guest_result(const std::string& pkg, const std::string& old_uid, double timeout_sec,

@@ -150,6 +150,28 @@ BackupVerifyResult verify_backup_dir(const std::filesystem::path& dir) {
     return res;
 }
 
+bool validate_old_guest(const BackupRecord& rec, const std::string& package, const std::string& wanted_uid,
+                        const std::string& wanted_password, std::string* error) {
+    auto fail = [&](const std::string& e) {
+        if (error) *error = e;
+        return false;
+    };
+    if (rec.schema != 2) return fail("Unsupported backup schema");
+    if (rec.package.empty()) return fail("This backup does not record which game it belongs to.");
+    if (!package.empty() && rec.package != package) {
+        return fail("This backup belongs to " + (rec.app_name.empty() ? rec.package : rec.app_name) + " (" +
+                    rec.package + "), not the selected game.");
+    }
+    if (rec.guest_uid.empty()) return fail("This backup does not contain a guest ID.");
+    if (!wanted_uid.empty() && rec.guest_uid != wanted_uid) {
+        return fail("The selected backup belongs to guest ID " + rec.guest_uid + ", not " + wanted_uid + ".");
+    }
+    if (!wanted_password.empty() && !rec.guest_password.empty() && wanted_password != rec.guest_password) {
+        return fail("The guest password does not match the saved backup for guest ID " + rec.guest_uid + ".");
+    }
+    return true;
+}
+
 int64_t parse_unix_from_backup_name(const std::string& name) {
     // <package>_<guestUid|noguest>_<YYYYMMDD>-<HHMMSS>[-NN]
     size_t dash = name.rfind('-');
@@ -183,7 +205,9 @@ std::vector<BackupSummary> scan_backups(const std::filesystem::path& root) {
             s.legacy = false;
             s.verified = r.ok;
             s.guest_uid = r.ok ? r.record.guest_uid : "";
+            s.guest_password = r.ok ? r.record.guest_password : "";
             s.package = r.ok ? r.record.package : "";
+            s.app_name = r.ok ? r.record.app_name : "";
             s.created_at = r.ok ? r.record.created_at : "";
             s.created_unix = r.ok ? r.record.created_unix : parse_unix_from_backup_name(s.name);
             if (!r.ok) continue;  // corrupted / incomplete backup folder is not counted
@@ -196,10 +220,12 @@ std::vector<BackupSummary> scan_backups(const std::filesystem::path& root) {
             s.legacy = true;
             s.verified = true;
             s.package = j->get_string("package");
+            s.app_name = j->get_string("app_name");
             s.created_at = j->get_string("backed_up_at");
             s.created_unix = parse_unix_from_backup_name(s.name);
             if (const Json* g = j->find("guest"); g && g->is_object()) {
                 if (const Json* u = g->find("guest_uid"); u && u->is_string()) s.guest_uid = u->as_string();
+                if (const Json* p = g->find("guest_password"); p && p->is_string()) s.guest_password = p->as_string();
             }
         } else {
             continue;

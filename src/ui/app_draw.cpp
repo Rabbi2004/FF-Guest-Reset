@@ -13,7 +13,7 @@ namespace ui {
 
 namespace {
 
-constexpr float kBannerH = 36.0f;
+constexpr float kBannerH = kUpdatePopupH + 8.0f;
 constexpr float kPadX = 14.0f;
 
 }  // namespace
@@ -161,87 +161,98 @@ void AppUi::Impl::draw_titlebar() {
 }
 
 // ============================================================================
-// Update banner (slides open below the title bar)
+// Update popup (top card that appears when a new update is available)
 // ============================================================================
 void AppUi::Impl::draw_banner(float h) {
     float e = ease_out_cubic(clampf(banner_anim_, 0.0f, 1.0f));
-    float slide = (1.0f - e) * 6.0f;
+    float slide = (1.0f - e) * -8.0f;
     canvas_.push_axis_clip(Rect{0.0f, kTitleH, W_, kTitleH + h});
 
-    Rect base{0.0f, kTitleH, W_, kTitleH + kBannerH};
-    canvas_.fill_rect(base, rgba(0x171A1F));
-    canvas_.fill_rect(Rect{0.0f, kTitleH, 2.0f, kTitleH + kBannerH}, rgba(col::kGold, 0.95f * e));
-    {
-        // Warm light sweeping across the banner.
-        const float sw = static_cast<float>(std::fmod(now_ * 0.34, 1.0));
-        const float gx = -90.0f + (W_ + 180.0f) * sw;
-        canvas_.fill_glow(gx, kTitleH + kBannerH * 0.5f, 130.0f, kBannerH * 0.95f, rgba(col::kGold, 0.13f * e),
-                          rgba(col::kGold, 0.0f));
-    }
-    canvas_.draw_line(0.0f, kTitleH + kBannerH - 0.5f, W_, kTitleH + kBannerH - 0.5f, rgba(col::kBorderSoft), 1.0f);
-
-    float cy = kTitleH + kBannerH * 0.5f + slide;
+    Rect card{10.0f, kTitleH + 4.0f + slide, W_ - 10.0f, kTitleH + 4.0f + kUpdatePopupH + slide};
     auto A = [e](uint32_t c, float a) { return rgba(c, a * e); };
     auto AC = [e](const D2D1_COLOR_F& c, float a) { return fade(c, a * e); };
+    const float cy = card.cy();
 
-    // Left icon: the update logo (or app logo) when packaged, else a glyph.
+    // Shadow + card body + pulsing gold border.
+    canvas_.fill_rrect(card.offset(0.0f, 3.0f), 10.0f, rgba(0x000000, 0.35f * e));
+    canvas_.fill_rrect_vgrad(card, 10.0f, A(0x1D222B, 1.0f), A(0x151920, 1.0f));
+    const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.2f);
+    canvas_.stroke_rrect(card, 10.0f, rgba(col::kGold, (0.45f + 0.30f * pulse) * e), 1.2f);
+    canvas_.stroke_rrect(card.inset(-2.0f), 12.0f, rgba(col::kGold, (0.08f + 0.10f * pulse) * e), 3.0f);
     {
-        float ip = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.6f);
-        canvas_.fill_glow(22.0f, cy, 24.0f, 17.0f, rgba(col::kGold, (0.14f + 0.14f * ip) * e), rgba(col::kGold, 0.0f));
-        Rect logo_rc{12.0f, cy - 10.0f, 32.0f, cy + 10.0f};
+        // Warm light sweeping across the popup.
+        const float sw = static_cast<float>(std::fmod(now_ * 0.40, 1.0));
+        const float gx = card.l - 60.0f + (card.w() + 120.0f) * sw;
+        canvas_.fill_glow(gx, cy, 110.0f, kUpdatePopupH * 0.8f, rgba(col::kGold, 0.12f * e), rgba(col::kGold, 0.0f));
+    }
+    const bool interactive = e > 0.9f;
+    if (interactive) regions_.push_back({ID_BANNER_OPEN, card});
+
+    // Left icon with expanding pulse rings.
+    {
+        const float t = static_cast<float>(now_);
+        for (int k = 0; k < 2; ++k) {
+            float rp = static_cast<float>(std::fmod(t * 0.9 + k * 0.5, 1.0));
+            canvas_.stroke_circle(card.l + 25.0f, cy, 9.0f + rp * 7.0f, rgba(col::kGold, 0.45f * (1.0f - rp) * e),
+                                  1.3f);
+        }
+        Rect logo_rc{card.l + 13.0f, cy - 11.0f, card.l + 37.0f, cy + 11.0f};
         if (!canvas_.draw_png_resource(kResLogoUpdate, logo_rc, 0.0f, e) &&
             !canvas_.draw_png_resource(kResLogoApp, logo_rc, 0.0f, e)) {
-            float ix = 14.0f;
-            canvas_.draw_glyph(L"\uE896", Rect{ix, cy - 8.5f, ix + 17.0f, cy + 8.5f}, A(col::kGold, 1.0f), 10.0f);
+            canvas_.draw_glyph(L"\uE896", logo_rc, A(col::kGold, 1.0f), 11.0f);
         }
     }
 
-    // Right buttons.
-    float rx = W_ - 12.0f;
-    bool btn_ok = e > 0.9f;
-    struct BBtn {
-        int id;
-        Rect rc;
-        std::string label;
-        bool primary;
-    };
+    // Right: close (X) and "Install update".
+    float rx = card.r - 8.0f;
+    Rect close_rc{rx - 26.0f, cy - 13.0f, rx, cy + 13.0f};
+    {
+        float hv = interactive ? hover_val(ID_BANNER_CLOSE) : 0.0f;
+        float pv = interactive ? press_val(ID_BANNER_CLOSE) : 0.0f;
+        canvas_.fill_rrect(close_rc, 6.0f, rgba(0xFFFFFF, (0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)) * e));
+        canvas_.draw_glyph(L"\uE8BB", close_rc, AC(mix(rgba(col::kMuted), rgba(col::kText), hv), 1.0f), 9.0f);
+        if (interactive) regions_.push_back({ID_BANNER_CLOSE, close_rc});
+    }
     std::string t_install = "Install update";
-    std::string t_later = "Later";
-    float iw = tw(canvas_, t_install, 11.0f, 600, "Segoe UI") + 22.0f;
-    float lw = tw(canvas_, t_later, 11.0f, 600, "Segoe UI") + 18.0f;
-    BBtn b2{ID_BANNER_INSTALL, {rx - iw, cy - 12.0f, rx, cy + 12.0f}, t_install, true};
-    BBtn b1{ID_BANNER_LATER, {b2.rc.l - 6.0f - lw, cy - 12.0f, b2.rc.l - 6.0f, cy + 12.0f}, t_later, false};
-    for (const auto& b : {b1, b2}) {
-        float hv = btn_ok ? hover_val(b.id) : 0.0f;
-        float pv = btn_ok ? press_val(b.id) : 0.0f;
-        if (b.primary) {
-            D2D1_COLOR_F bg = mix(rgba(col::kGold), rgba(0xFFFFFF), 0.12f * hv);
-            if (pv > 0.01f) bg = mix(bg, rgba(0x000000), 0.08f * pv);
-            canvas_.fill_rrect(b.rc, 6.0f, AC(bg, 1.0f));
-            text_v(canvas_, b.label, b.rc.l, b.rc.cy(), b.rc.w(), 11.0f, 600, "Segoe UI", A(0x1B1303, 1.0f), Align::Center);
-        } else {
-            canvas_.fill_rrect(b.rc, 6.0f, A(0xFFFFFF, 0.06f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
-            text_v(canvas_, b.label, b.rc.l, b.rc.cy(), b.rc.w(), 11.0f, 600, "Segoe UI",
-                   AC(mix(rgba(col::kMuted), rgba(col::kText), hv), 1.0f), Align::Center);
-        }
-        if (btn_ok) regions_.push_back({b.id, b.rc});
+    float iw = tw(canvas_, t_install, 11.0f, 600, "Segoe UI") + 24.0f;
+    Rect inst_rc{close_rc.l - 6.0f - iw, cy - 12.0f, close_rc.l - 6.0f, cy + 12.0f};
+    {
+        float hv = interactive ? hover_val(ID_BANNER_INSTALL) : 0.0f;
+        float pv = interactive ? press_val(ID_BANNER_INSTALL) : 0.0f;
+        D2D1_COLOR_F bg = mix(rgba(col::kGold), rgba(0xFFFFFF), 0.12f * hv);
+        if (pv > 0.01f) bg = mix(bg, rgba(0x000000), 0.08f * pv);
+        canvas_.fill_rrect(inst_rc, 6.0f, AC(bg, 1.0f));
+        text_v(canvas_, t_install, inst_rc.l, cy, inst_rc.w(), 11.0f, 600, "Segoe UI", A(0x1B1303, 1.0f), Align::Center);
+        if (interactive) regions_.push_back({ID_BANNER_INSTALL, inst_rc});
     }
 
-    // Text block.
-    float tx = 38.0f;
-    float max_x = b1.rc.l - 12.0f;
-    std::string title = "Update v" + upd_info_.version + " is available";
-    float tw_title = tw(canvas_, title, 11.5f, 600, "Segoe UI");
-    float meta_x = tx + tw_title + 10.0f;
-    std::string meta = "Installed v" + std::string(current_version()) + "  ·  " + format_bytes(upd_info_.size) +
-                       "  ·  Signed release";
-    if (meta_x + tw(canvas_, meta, 10.8f, 400, "Segoe UI") > max_x) meta.clear();
-    if (tx + tw_title > max_x) {
-        text_v(canvas_, "Update available", tx, cy, max_x - tx, 11.5f, 600, "Segoe UI", A(col::kText, 1.0f));
-    } else {
-        text_v(canvas_, title, tx, cy, tw_title + 8.0f, 11.5f, 600, "Segoe UI", A(col::kText, 1.0f));
-        if (!meta.empty())
-            text_v(canvas_, meta, meta_x, cy, max_x - meta_x, 10.8f, 400, "Segoe UI", A(col::kMuted, 1.0f));
+    // Text block: "New update coming!" + version.
+    float tx = card.l + 48.0f;
+    float max_x = inst_rc.l - 10.0f;
+    std::string title = "New update coming!";
+    float tw_title = tw(canvas_, title, 12.0f, 700, "Segoe UI");
+    std::string meta = "v" + upd_info_.version + "  ·  " + format_bytes(upd_info_.size);
+    if (tx + tw_title + 10.0f + tw(canvas_, meta, 10.8f, 400, "Segoe UI") > max_x) {
+        meta = "v" + upd_info_.version;
+        if (tx + tw_title + 10.0f + tw(canvas_, meta, 10.8f, 400, "Segoe UI") > max_x) meta.clear();
+    }
+    const float text_cy = cy - 1.0f;
+    text_v(canvas_, title, tx, text_cy, tw_title + 8.0f, 12.0f, 700, "Segoe UI", A(col::kText, 1.0f));
+    if (!meta.empty()) {
+        float mx = tx + tw_title + 10.0f;
+        text_v(canvas_, meta, mx, text_cy, max_x - mx, 10.8f, 400, "Segoe UI", A(col::kGoldHi, 1.0f));
+    }
+
+    // Auto-close progress line along the bottom edge.
+    {
+        float left = static_cast<float>(std::max(0.0, popup_until_ - now_));
+        float frac = clampf(left / static_cast<float>(kPopupSec), 0.0f, 1.0f);
+        Rect track{card.l + 12.0f, card.b - 5.5f, card.r - 12.0f, card.b - 3.5f};
+        canvas_.fill_rrect(track, 1.0f, rgba(0xFFFFFF, 0.06f * e));
+        if (frac > 0.01f) {
+            Rect fillr{track.l, track.t, track.l + track.w() * frac, track.b};
+            canvas_.fill_rrect(fillr, 1.0f, rgba(col::kGold, 0.75f * e));
+        }
     }
 
     canvas_.pop_axis_clip();
@@ -321,7 +332,7 @@ float AppUi::Impl::draw_hero(float x, float y, float w) {
 // Shared widgets
 // ============================================================================
 bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label, BtnKind kind, const wchar_t* glyph,
-                              bool enabled, float radius, float font, bool bolt, bool spinner) {
+                              bool enabled, float radius, float font, bool bolt, bool spinner, bool red_dot) {
     const bool live = enabled || spinner;
     const float hv = (enabled && !spinner) ? hover_val(id) : 0.0f;
     const float pv = (enabled && !spinner) ? press_val(id) : 0.0f;
@@ -415,8 +426,8 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
         if (bordered) canvas_.stroke_rrect(rc, radius, c_border, 1.0f);
     }
 
-    // Content: [spinner | bolt | glyph] + label, centred.
-    const float icon_w = spinner ? 15.0f : (bolt ? 14.0f : (glyph ? 15.0f : 0.0f));
+    // Content: [spinner | red dot | bolt | glyph] + label, centred.
+    const float icon_w = spinner ? 15.0f : (red_dot ? 14.0f : (bolt ? 14.0f : (glyph ? 15.0f : 0.0f)));
     const float gap = icon_w > 0.0f ? 7.0f : 0.0f;
     const float lw = tw(canvas_, label, font, weight, "Segoe UI");
     const float total = icon_w + gap + lw;
@@ -426,6 +437,16 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
     if (spinner) {
         canvas_.draw_spinner(sx + 7.5f, cy, 5.5f, static_cast<float>(std::fmod(now_ * 300.0, 360.0)),
                              fade(c_text, 0.3f), c_text, 1.8f);
+    } else if (red_dot && icon_w > 0) {
+        // Blinking red light: breathing glow, expanding ring and a bright core.
+        const float bl = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 6.0f);
+        const float dx = sx + 7.0f;
+        canvas_.fill_glow(dx, cy, 10.0f + 3.0f * bl, 9.0f + 2.5f * bl,
+                          rgba(col::kError, 0.50f + 0.35f * bl), rgba(col::kError, 0.0f));
+        const float rp = static_cast<float>(std::fmod(now_ * 1.1, 1.0));
+        canvas_.stroke_circle(dx, cy, 3.6f + rp * 4.6f, rgba(col::kError, 0.70f * (1.0f - rp)), 1.4f);
+        canvas_.fill_circle(dx, cy, 3.6f, mix(rgba(0xD93A40), rgba(0xFF6B6E), 0.35f + 0.65f * bl));
+        canvas_.fill_circle(dx - 1.0f, cy - 1.1f, 1.1f, rgba(0xFFFFFF, 0.55f + 0.30f * bl));
     } else if (bolt && icon_w > 0) {
         canvas_.fill_bolt(Rect{sx + 0.5f, cy - 7.0f, sx + 13.5f, cy + 7.0f}, c_text);
     } else if (glyph && icon_w > 0) {
@@ -514,7 +535,7 @@ void AppUi::Impl::draw_footer() {
 
     std::string ulabel;
     BtnKind uk = BtnKind::Ghost;
-    bool ubolt = false, uspin = false, uenabled = true;
+    bool ubolt = false, uspin = false, uenabled = true, udot = false;
     if (upd_state_ == UpdState::Checking) {
         ulabel = "Checking…";
         uspin = true;
@@ -522,14 +543,15 @@ void AppUi::Impl::draw_footer() {
     } else if (upd_state_ == UpdState::Available && update_available_) {
         ulabel = "Update available";
         uk = BtnKind::SecondaryGold;
-        ubolt = true;
+        udot = true;
     } else {
         ulabel = "Check for updates";
     }
     const float ufont = 11.0f;
     const float uw = 9.0f + 14.0f + 6.0f + tw(canvas_, ulabel, ufont, 600, "Segoe UI") + 9.0f;
     Rect urc{rx - uw, cy - 13.0f, rx, cy + 13.0f};
-    draw_button(ID_CHECK_UPDATES, urc, ulabel, uk, ubolt ? nullptr : L"\uE896", uenabled, 6.0f, ufont, ubolt, uspin);
+    draw_button(ID_CHECK_UPDATES, urc, ulabel, uk, udot ? nullptr : L"\uE896", uenabled, 6.0f, ufont, ubolt, uspin,
+                udot);
     rx = urc.l - 4.0f;
 
     // ---- Left cluster: backup folder link.

@@ -12,7 +12,6 @@ namespace ui {
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"FFGuestResetMainWindow";
-constexpr float kBannerH = 48.0f;
 constexpr UINT kDwmwaUseImmersiveDarkMode = 20;
 constexpr UINT kDwmwaWindowCornerPreference = 33;
 constexpr UINT kDwmwaBorderColor = 34;
@@ -120,6 +119,7 @@ bool AppUi::Impl::create(HINSTANCE inst, int show_cmd, std::wstring updated_from
     start_scan();
     start_connect();
     if (!skip_update_check && cfg_.auto_check_updates && !update_url_.empty()) start_update_check(false);
+    next_check_at_ = cfg_.auto_check_updates && !update_url_.empty() ? mono_now() + kAutoCheckSec : 0.0;
     kick();
     return true;
 }
@@ -316,11 +316,12 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             int id = hit_test(mx, my);
-            if (modal_ == Modal::Settings && set_focus_ == 1 && id != ID_SETTINGS_URL) {
+            bool is_input = (id == ID_SETTINGS_URL || id == ID_SETTINGS_OLD_UID || id == ID_SETTINGS_OLD_PASS);
+            if (modal_ == Modal::Settings && set_focus_ >= 1 && !is_input) {
                 set_focus_ = 0;
                 set_sel_all_ = false;
             }
-            if (id != ID_SETTINGS_URL) set_sel_all_ = false;
+            if (!is_input) set_sel_all_ = false;
             active_press_ = id;
             hot_ = id;
             kick();
@@ -351,13 +352,17 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 log_scroll_from_bottom_ =
                     clampf(log_scroll_from_bottom_ - (delta / 120.0f) * 64.0f, 0.0f, log_max_scroll_);
                 kick();
+            } else if (modal_ == Modal::Settings && set_tab_ == 1 && old_list_max_scroll_ > 0.0f &&
+                       old_list_rc_.contains(mouse_x_, mouse_y_)) {
+                old_list_scroll_ = clampf(old_list_scroll_ - (delta / 120.0f) * 48.0f, 0.0f, old_list_max_scroll_);
+                kick();
             }
             return 0;
         }
 
         case WM_KEYDOWN: {
             if (modal_ == Modal::None) {
-                if (wp == VK_F5 && busy_idx_ < 0 && !dev_.connecting) start_connect();
+                if (wp == VK_F5 && busy_idx_ < 0 && !dev_.connecting && !old_login_active()) start_connect();
                 return 0;
             }
             if (wp == VK_ESCAPE) {
@@ -370,7 +375,8 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == VK_RETURN) {
                 if (modal_ == Modal::Settings) {
-                    save_settings();
+                    if (set_tab_ == 1) request_old_login();
+                    else save_settings();
                 } else if (modal_ == Modal::Confirm) {
                     on_click(ID_CONFIRM_OK);
                 } else if (modal_ == Modal::Updates) {
@@ -381,7 +387,12 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
-            if (modal_ == Modal::Settings && set_focus_ == 1) {
+            std::string* at = modal_ == Modal::Settings ? active_text() : nullptr;
+            if (at) {
+                auto clear_err = [&]() {
+                    if (set_focus_ == 1) set_error_.clear();
+                    else old_error_.clear();
+                };
                 bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 if (ctrl) {
                     switch (wp) {
@@ -390,13 +401,13 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             kick();
                             return 0;
                         case 'C':
-                            url_copy(false);
+                            copy_active(false);
                             return 0;
                         case 'X':
-                            url_copy(true);
+                            copy_active(true);
                             return 0;
                         case 'V':
-                            paste_url();
+                            paste_active();
                             return 0;
                         default:
                             return 0;
@@ -408,16 +419,16 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             set_sel_all_ = false;
                             set_caret_ = 0;
                         } else {
-                            set_caret_ = utf8_prev_char(set_update_url_, set_caret_);
+                            set_caret_ = utf8_prev_char(*at, set_caret_);
                         }
                         kick();
                         return 0;
                     case VK_RIGHT:
                         if (set_sel_all_) {
                             set_sel_all_ = false;
-                            set_caret_ = set_update_url_.size();
+                            set_caret_ = at->size();
                         } else {
-                            set_caret_ = utf8_next_char(set_update_url_, set_caret_);
+                            set_caret_ = utf8_next_char(*at, set_caret_);
                         }
                         kick();
                         return 0;
@@ -428,32 +439,32 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         return 0;
                     case VK_END:
                         set_sel_all_ = false;
-                        set_caret_ = set_update_url_.size();
+                        set_caret_ = at->size();
                         kick();
                         return 0;
                     case VK_BACK:
                         if (set_sel_all_) {
-                            set_update_url_.clear();
+                            at->clear();
                             set_caret_ = 0;
                             set_sel_all_ = false;
                         } else if (set_caret_ > 0) {
-                            size_t prev = utf8_prev_char(set_update_url_, set_caret_);
-                            set_update_url_.erase(prev, set_caret_ - prev);
+                            size_t prev = utf8_prev_char(*at, set_caret_);
+                            at->erase(prev, set_caret_ - prev);
                             set_caret_ = prev;
                         }
-                        set_error_.clear();
+                        clear_err();
                         kick();
                         return 0;
                     case VK_DELETE:
                         if (set_sel_all_) {
-                            set_update_url_.clear();
+                            at->clear();
                             set_caret_ = 0;
                             set_sel_all_ = false;
-                        } else if (set_caret_ < set_update_url_.size()) {
-                            size_t next = utf8_next_char(set_update_url_, set_caret_);
-                            set_update_url_.erase(set_caret_, next - set_caret_);
+                        } else if (set_caret_ < at->size()) {
+                            size_t next = utf8_next_char(*at, set_caret_);
+                            at->erase(set_caret_, next - set_caret_);
                         }
-                        set_error_.clear();
+                        clear_err();
                         kick();
                         return 0;
                     case VK_TAB:
@@ -466,7 +477,8 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_CHAR: {
-            if (modal_ != Modal::Settings || set_focus_ != 1) return 0;
+            std::string* at = modal_ == Modal::Settings ? active_text() : nullptr;
+            if (!at) return 0;
             wchar_t ch = static_cast<wchar_t>(wp);
             if (ch < 0x20 || ch == 0x7F) return 0;
             if (ch >= 0xD800 && ch <= 0xDBFF) {
@@ -484,11 +496,11 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 text = wide_to_utf8(std::wstring_view(&ch, 1));
             }
             if (set_sel_all_) {
-                set_update_url_.clear();
+                at->clear();
                 set_caret_ = 0;
                 set_sel_all_ = false;
             }
-            url_insert(text);
+            active_insert(text);
             return 0;
         }
 
@@ -553,6 +565,28 @@ void AppUi::Impl::update_timer() {
     approach(modal_anim_, mt, dt_, 20.0f);
     if (std::fabs(modal_anim_ - mt) > 0.002f) busy = true;
 
+    // Update popup: auto-closes after kPopupSec and re-appears every kPopupEverySec.
+    if (popup_until_ > 0.0) {
+        if (now_ < popup_until_) {
+            busy = true;
+        } else if (banner_anim_ <= 0.004f) {
+            popup_until_ = 0.0;
+            popup_started_ = 0.0;
+        } else {
+            busy = true;
+        }
+    }
+    if (update_available_ && !upd_info_.version.empty() && modal_ == Modal::None && !closing_for_update_ &&
+        now_ >= next_popup_at_ && now_ >= popup_until_) {
+        show_update_popup();
+        busy = true;
+    }
+    // Background update check every 5 minutes (silent, no log spam).
+    if (next_check_at_ > 0.0 && now_ >= next_check_at_ && cfg_.auto_check_updates && !update_url_.empty() &&
+        !net_busy_ && upd_state_ != UpdState::Downloading && !closing_for_update_) {
+        start_update_check(false, true);
+    }
+
     float bt = banner_target();
     approach(banner_anim_, bt, dt_, 14.0f);
     if (std::fabs(banner_anim_ - bt) > 0.002f) busy = true;
@@ -599,7 +633,7 @@ void AppUi::Impl::update_timer() {
     }
     if (!log_.empty() && now_ - log_.back().t_added < 0.40) busy = true;
 
-    if (dev_.connecting || busy_idx_ >= 0 || upd_state_ == UpdState::Checking) busy = true;
+    if (dev_.connecting || busy_idx_ >= 0 || old_busy_ || upd_state_ == UpdState::Checking) busy = true;
 
     // Short success bursts after a reset and when a new guest ID appears.
     for (int i = 0; i < 2; ++i) {
@@ -664,6 +698,11 @@ void AppUi::Impl::on_close() {
             kick();
             return;
         }
+        if (old_login_active()) {
+            toast(2, "Old guest login in progress — wait until it finishes");
+            kick();
+            return;
+        }
         if (modal_ == Modal::Updates && upd_state_ == UpdState::Downloading) {
             cancel_download();
             toast(2, "Cancelling the update download…");
@@ -681,13 +720,18 @@ void AppUi::Impl::on_close() {
     DestroyWindow(hwnd_);
 }
 
-void AppUi::Impl::url_copy(bool cut) {
-    copy_to_clipboard(hwnd_, set_update_url_);
+void AppUi::Impl::copy_active(bool cut) {
+    std::string* at = active_text();
+    if (!at) return;
+    copy_to_clipboard(hwnd_, *at);
     if (cut) {
-        set_update_url_.clear();
+        at->clear();
         set_caret_ = 0;
         set_sel_all_ = false;
-        set_error_.clear();
+        if (set_focus_ == 1)
+            set_error_.clear();
+        else
+            old_error_.clear();
     }
     kick();
 }

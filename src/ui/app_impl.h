@@ -50,6 +50,7 @@ constexpr UINT WM_APP_EVENTS = WM_APP + 1;
 constexpr UINT_PTR kAnimTimer = 1;
 inline constexpr float kTitleH = 40.0f;
 inline constexpr float kFooterH = 38.0f;
+inline constexpr float kUpdatePopupH = 44.0f;
 // The window is locked to this compact logical size (scaled by the monitor DPI).
 inline constexpr float kWinW = 660.0f;
 inline constexpr float kWinH = 500.0f;
@@ -94,7 +95,8 @@ enum : int {
     ID_SETTINGS,
     ID_CHECK_UPDATES,
     ID_BANNER_INSTALL,
-    ID_BANNER_LATER,
+    ID_BANNER_OPEN,
+    ID_BANNER_CLOSE,
     ID_MODAL_BACKDROP = 100,
     ID_CONFIRM_CANCEL,
     ID_CONFIRM_OK,
@@ -107,11 +109,18 @@ enum : int {
     ID_SETTINGS_ROTATE,
     ID_SETTINGS_SAVE,
     ID_SETTINGS_CANCEL,
+    ID_SETTINGS_TAB_GENERAL,
+    ID_SETTINGS_TAB_OLD,
+    ID_SETTINGS_OLD_UID,
+    ID_SETTINGS_OLD_PASS,
+    ID_SETTINGS_OLD_LOGIN,
     ID_UPDATES_CLOSE,
     ID_UPDATES_RETRY,
     ID_UPDATES_INSTALL,
     ID_UPDATES_CANCEL_DOWNLOAD,
     ID_UPDATES_OPEN_SETTINGS,
+    // Must stay clear of the ids above: rows occupy OLD_ROW + [0..99].
+    ID_SETTINGS_OLD_ROW = 400,
 };
 
 enum class BtnKind { PrimaryGold, PrimaryRed, PrimaryBlue, Secondary, SecondaryGold, Ghost, DangerGhost };
@@ -265,7 +274,19 @@ inline const wchar_t* toast_glyph(int kind) {
 // Worker -> UI events
 // ----------------------------------------------------------------------------
 struct Ev {
-    enum class Type { Log, Device, ResetStage, ResetDone, WatchDone, BackupScan, UpdateCheckEv, UpdateProgress, UpdateDownload };
+    enum class Type {
+        Log,
+        Device,
+        ResetStage,
+        ResetDone,
+        WatchDone,
+        BackupScan,
+        UpdateCheckEv,
+        UpdateProgress,
+        UpdateDownload,
+        OldLoginStage,
+        OldLoginDone
+    };
     Type type = Type::Log;
 
     // log
@@ -299,6 +320,7 @@ struct Ev {
     int watch_gen = 0;
     int watch_status = -1;  // 0 New, 1 Same, 2 Timeout, 3 Cancelled, 4 LaunchFailed
     GuestInfo guest;
+    bool for_old_login = false;
 
     // backup scan
     std::string scan_error;
@@ -306,6 +328,7 @@ struct Ev {
     // updates
     UpdateCheckResult check;
     bool manual = false;
+    bool silent = false;
     uint64_t dl_received = 0, dl_total = 0;
     bool dl_ok = false, dl_cancelled = false;
     std::string dl_err;
@@ -410,7 +433,7 @@ struct AppUi::Impl {
     bool refreshed_ok_once_ = false;
 
     std::shared_ptr<EventBus> bus_ = std::make_shared<EventBus>();
-    std::thread connect_thread_, scan_thread_, reset_thread_, post_thread_, net_thread_;
+    std::thread connect_thread_, scan_thread_, reset_thread_, post_thread_, net_thread_, old_login_thread_;
 
     // ---- reset
     int busy_idx_ = -1;
@@ -425,6 +448,8 @@ struct AppUi::Impl {
     int watch_idx_ = -1;
     int watch_gen_ = 0;
     bool watch_active_ = false;
+    bool watch_for_old_login_ = false;
+    std::string watch_for_old_uid_;
 
     // ---- activity log
     std::vector<LogEntry> log_;
@@ -455,6 +480,16 @@ struct AppUi::Impl {
     float download_progress_ = 0.0f;
     uint64_t dl_received_ = 0, dl_total_ = 0;
     bool closing_for_update_ = false;
+    // Update popup: shows for kPopupSec when a newer release is detected, then
+    // re-appears every kPopupEverySec while the update is still available.
+    // Silent update checks run every kAutoCheckSec in the background.
+    static constexpr double kPopupSec = 7.0;
+    static constexpr double kPopupEverySec = 300.0;
+    static constexpr double kAutoCheckSec = 300.0;
+    double popup_started_ = 0.0;
+    double popup_until_ = 0.0;
+    double next_popup_at_ = 0.0;
+    double next_check_at_ = 0.0;
 
     // ---- modal
     Modal modal_ = Modal::None;
@@ -463,10 +498,21 @@ struct AppUi::Impl {
     bool set_auto_check_ = true, set_auto_open_ = true, set_rotate_ = false;
     int set_focus_ = 0;
     size_t set_caret_ = 0;
-    float url_text_scroll_ = 0.0f;
-    Rect url_input_rect_;
+    Rect input_rect_[4];
+    float input_scroll_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     wchar_t high_surrogate_ = 0;
     bool set_sel_all_ = false;
+
+    // ---- settings: Old Guest ID Login tab
+    int set_tab_ = 0;  // 0 = General, 1 = Old Guest ID Login
+    std::vector<BackupSummary> old_list_;
+    int old_sel_ = -1;
+    float old_list_scroll_ = 0.0f;
+    float old_list_max_scroll_ = 0.0f;
+    Rect old_list_rc_;
+    std::string old_uid_, old_pass_, old_status_, old_error_, old_stage_;
+    bool old_busy_ = false;
+    bool old_success_ = false;
 
     // ---- banner & toast
     float banner_anim_ = 0.0f;
@@ -514,16 +560,22 @@ struct AppUi::Impl {
     void on_update_check(const Ev& e);
     void on_update_progress(const Ev& e);
     void on_update_download(const Ev& e);
+    void on_old_login_stage(const Ev& e);
+    void on_old_login_done(const Ev& e);
 
     void start_connect();
     void start_scan();
     void start_reset(int idx);
     void cancel_watch();
-    void start_watch(int idx, const std::string& old_uid);
-    void start_update_check(bool manual);
+    void start_watch(int idx, const std::string& old_uid, bool for_old_login = false);
+    void start_update_check(bool manual, bool silent = false);
     void start_download();
     void cancel_download();
     void request_inject(int idx);
+    void request_old_login();
+    void refresh_old_list();
+    void select_old_row(int index);
+    bool old_login_active() const { return old_busy_ || (watch_active_ && watch_for_old_login_); }
     void on_click(int id);
     void open_modal(Modal m);
     void close_modal();
@@ -533,18 +585,19 @@ struct AppUi::Impl {
     void toggle_cfg_rotate();
     void save_settings();
     void browse_folder();
-    void dismiss_update();
+    void show_update_popup();
+    bool popup_active() const;
     void open_backup_folder(const std::string& dir);
     void copy_log();
     void clear_log();
-    void paste_url();
-    void url_copy(bool cut);
-    void url_insert(const std::string& t);
+    std::string* active_text();
+    void active_insert(const std::string& t);
+    void paste_active();
+    void copy_active(bool cut);
     void add_log(const std::string& level, const std::string& msg);
     void toast(int kind, const std::string& text);
     void announce_reset_done();
     std::shared_ptr<Device> device_snapshot();
-    bool is_update_dismissed(const std::string& ver) const;
     float banner_target() const;
     float hover_val(int id);
     float press_val(int id);
@@ -566,8 +619,10 @@ struct AppUi::Impl {
     void rebuild_log_lines(float msg_w);
     bool draw_button(int id, const Rect& rc, const std::string& label, BtnKind kind, const wchar_t* glyph = nullptr,
                      bool enabled = true, float radius = 10.0f, float font = 12.5f, bool bolt = false,
-                     bool spinner = false);
+                     bool spinner = false, bool red_dot = false);
     void draw_toggle(int id, float x, float cy, bool on, uint32_t accent);
+    void draw_input_field(int id, const Rect& rc, const std::string& text, const std::string& placeholder, int focus_id,
+                          float font, const char* fam);
     void draw_modal();
     void draw_modal_confirm(const Rect& p);
     void draw_modal_settings(const Rect& p);

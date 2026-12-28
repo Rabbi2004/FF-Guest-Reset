@@ -38,11 +38,23 @@ a verified pre-reset backup system and signed online auto-updates.
   Releases) for a newer *ECDSA P-256 signed* manifest, shows release notes, downloads
   over HTTPS and installs after verifying size, SHA-256 and signature. Settings, logs
   and guest backups are kept.
+- **Update popup + blinking red light** — when a newer update is detected, a
+  *“New update coming!”* popup slides in at the top of the window, closes itself after
+  a few seconds (and every launch or every 5 minutes it appears again while the update
+  is still available). The **Check for updates** button in the footer shows a blinking
+  red light and periodic silent checks run every 5 minutes.
+- **Old Guest ID Login (Settings)** — every reset keeps the old guest ID in the Backup
+  folder. Open **Settings → Old Guest ID** (sidebar), pick a saved guest ID or type its
+  UID and password, and the EXE restores that guest profile on the emulator and opens
+  the game logged in as that old guest ID. The current guest is backed up first, so
+  switching back is always possible.
 - **Custom logos** — drop PNG files into `resources\` to brand the EXE icon, title bar,
   both game cards and the update banner / update dialog (drawn artwork is used as a
   fallback when a file is absent).
-- **Settings** — backup folder (browse / open), update feed URL, update and reset
-  behaviour; stored in `%APPDATA%\FFGuestReset\config.json`.
+- **Settings** — two-pane dialog with a sidebar: **General** (backup folder, update
+  feed URL, update and reset behaviour) and **Old Guest ID** (restore and log back in
+  to any guest ID saved in the Backup folder); stored in
+  `%APPDATA%\FFGuestReset\config.json`.
 - **Compact fixed-size desktop UI** — custom borderless window locked to one compact
   size (660×500 logical, DPI-scaled; cannot be resized or maximised), continuous
   ambient animations (drifting background glows, accent sweeps, breathing status
@@ -154,6 +166,29 @@ the footer to open it).
 - Backups written by the earlier Python version (folders with `info.json` only) are
   detected as *legacy* and kept.
 
+### Restoring an old guest ID from inside the app
+
+Open **Settings** (gear in the footer) and choose **Old Guest ID** in the left sidebar:
+
+1. **Saved guest IDs** lists every verified backup that contains a guest ID (newest
+   first), with the game name and backup date.
+2. Click a row to fill **Guest UID** and **Guest password**, or type the UID (digits
+   only) and password yourself. The password is optional when the backup already stores
+   it — it is checked against the backup when both are present.
+3. Press **Login to this Guest ID** (or **Enter**). The app then automatically:
+   - verifies the backup (manifest checksum, file sizes, SHA-256, archive),
+   - creates a **safety backup** of the guest that is currently logged in,
+   - stops the game, clears the stale Garena AccountManager row (Android ID is kept),
+   - pushes the backup to the emulator and atomically swaps `shared_prefs` (with
+     rollback if anything fails), restores `garena_ext\guest*.dat`, fixes ownership,
+     permissions and SELinux labels,
+   - verifies the restored guest ID, then opens the game and waits for that guest ID
+     to log in.
+
+The status box in the dialog shows every step. Legacy backups (`info.json` only) and
+corrupted backups are not listed; create a new backup with this version of the app to
+use them.
+
 ### Restoring a backup manually (if ever needed)
 
 1. Force-stop the game and close it.
@@ -161,8 +196,8 @@ the footer to open it).
    `/data/data/<package>/shared_prefs/`, then fix ownership
    (`chown <uid>:<uid> *`; the original owner is `u0_a58` for Free Fire MAX).
 3. If `garena_ext\guest*.dat` was backed up, copy it back to
-   `/data/data/<package>/files/garena_ext/` and also to `/sdcard/com.garena.msdk/`
-   (the shared copy removed during reset is identical and kept under `garena_ext\`).
+   `/sdcard/com.garena.msdk/` (that is where the shared copy removed during reset came
+   from; the backup keeps it under `garena_ext\`).
 4. The Garena AccountManager row is not restored automatically; keep the guest UID
    and password from `info.json` for manual login or account transfer.
 
@@ -170,19 +205,22 @@ the footer to open it).
 
 ## Settings
 
-Open with the gear button in the footer. **Save changes** validates and writes the
+Open with the gear button in the footer. The dialog has a left sidebar with **General**
+and **Old Guest ID**. On the General page **Save changes** validates and writes the
 configuration; **Cancel** / **Esc** discards edits.
 
 | Setting | Meaning |
 | --- | --- |
 | Backup folder | Where verified backups are stored. Use **Browse…** to pick another folder or **Open folder** to open it in Explorer. |
 | Update feed URL | `https://…` address of the signed `latest.json` manifest. Defaults to the URL embedded at build time (e.g. GitHub Releases). Uncheck *Check for updates at startup* to stop automatic checks, or set `FFGR_UPDATE_URL` empty to disable checks entirely. Plain `http://` is accepted only for `127.0.0.1` / `localhost` test servers. |
-| Check for updates at startup | Automatic silent check when the app starts. |
+| Check for updates at startup | Automatic check when the app starts (also drives the 5-minute background check and the update popup). |
 | Open the game and wait for the new guest ID after reset | Same as the *Auto-open* toggle on the main screen. |
 | Rotate advertising ID (GAID) — Android ID stays unchanged | Same as the *Rotate advertising ID (GAID)* toggle on the main screen. The Android ID is never changed. |
+| Old Guest ID | Sidebar page — lists verified backups and logs back in to a saved guest ID (see [Restoring an old guest ID](#restoring-an-old-guest-id-from-inside-the-app)). |
 
-The URL field supports typing, Home/End/arrows, Backspace/Delete, and
-**Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V**. Press **Enter** to save, **Esc** to cancel.
+The text fields (URL, Guest UID, Guest password) support typing, Home/End/arrows,
+Backspace/Delete, and **Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V**. Press **Enter** to save the
+General page or to start the Old Guest login, **Esc** to close.
 
 Configuration file: `%APPDATA%\FFGuestReset\config.json`
 
@@ -194,7 +232,7 @@ Configuration file: `%APPDATA%\FFGuestReset\config.json`
 | `auto_open_game` | `true` | Open the game and watch for the new guest ID. |
 | `rotate_gaid` | `false` | Optional: rotate the Google Advertising ID (GAID) on reset. The Android ID is never changed. Configs older than v4 are migrated with rotation forced off. |
 | `config_version` | `5` | Config format version (written on save). Older configs are migrated automatically; v5 dropped the saved window size because the window is now fixed. |
-| `dismissed_updates` | `[]` | Versions hidden with the banner's *Later* button. |
+| `dismissed_updates` | `[]` | Legacy list kept for config compatibility — the update popup can no longer be hidden permanently. |
 
 > The window is locked to a single compact size (660×500 logical pixels, scaled by
 > the monitor DPI). `window_width` / `window_height` from older config files are
@@ -212,10 +250,13 @@ Configuration file: `%APPDATA%\FFGuestReset\config.json`
    the **ECDSA P-256 signature** against the public key pinned in
    `src/core/update_pubkey.h`. Anything not signed by the matching release key is
    rejected before any version comparison.
-3. Compares versions numerically. If newer, a banner appears
-   (`Update vX.Y.Z is available · Installed vA.B.C · size · Signed release`) with
-   **Later** and **Install update**, the footer button changes to *Update available*,
-   and a toast + log entry are shown.
+3. Compares versions numerically. If newer, a **“New update coming!”** popup appears at
+   the top of the window with the version, size and an **Install update** button (plus
+   a close **X**). The popup closes itself after ~7 seconds with a countdown line, and
+   re-appears every 5 minutes (and on every launch while the update is still
+   available). The footer **Check for updates** button shows a blinking red light and
+   turns into *Update available*, and a toast + log entry are shown. A background
+   silent check also runs every 5 minutes.
 4. The update dialog shows *Installed* vs *Latest*, the release notes, and the
    **Install update** button. On failure the reason stays visible in a red strip.
 5. Download: the artifact URL in the manifest must also be `https://` (or loopback
@@ -406,7 +447,8 @@ Link line (inside the script): `-municode -mwindows -static -static-libgcc
   and URL validation, JSON, SHA-256/HMAC/base64/DER ECDSA verification, manifest
   parsing + signature rejection, version compare, update URL policy, backup
   manifest building/verification (including tampered files), backup scanning
-  (verified + legacy), and utility helpers. 128 checks.
+  (verified + legacy, including saved guest passwords), old-guest validation
+  (game/UID/password matching) and utility helpers. 146 checks.
 - **GUI/E2E** (manual or scripted): run the test build with isolated folders via the
   environment variables below, exercise Refresh, toggles, Settings (typing a URL,
   validation error, save), confirm dialog, guest reset against a rooted emulator

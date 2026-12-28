@@ -28,8 +28,8 @@ void AppUi::Impl::draw_modal() {
 
     float pw = 480.0f, ph = 384.0f;
     if (modal_ == Modal::Settings) {
-        pw = 580.0f;
-        ph = 446.0f;
+        pw = 636.0f;
+        ph = 470.0f;
     } else if (modal_ == Modal::Updates) {
         pw = 540.0f;
         ph = 368.0f;
@@ -162,6 +162,46 @@ void AppUi::Impl::draw_modal_confirm(const Rect& p) {
 // ============================================================================
 // Settings
 // ============================================================================
+void AppUi::Impl::draw_input_field(int id, const Rect& rc, const std::string& text, const std::string& placeholder,
+                                   int focus_id, float font, const char* fam) {
+    input_rect_[focus_id] = rc;
+    const bool focused = set_focus_ == focus_id;
+    TextStyle ist = mk(font, 400, fam);
+    if (focused) canvas_.stroke_rrect(rc.inset(-2.5f), 9.5f, rgba(col::kAccent, 0.24f), 2.0f);
+    canvas_.fill_rrect(rc, 7.0f, rgba(0x0E1116));
+    canvas_.stroke_rrect(rc, 7.0f, focused ? rgba(col::kAccent, 0.95f) : rgba(col::kBorder), focused ? 1.5f : 1.0f);
+    const float tx = rc.l + 11.0f;
+    const float cyi = rc.cy();
+    const float inner_w = rc.w() - 22.0f;
+    if (inner_w > 4.0f) {
+        if (text.empty() && !focused) {
+            text_v(canvas_, placeholder, tx, cyi, inner_w, font, 400, fam, rgba(0x505A68));
+        } else {
+            float scroll = input_scroll_[focus_id];
+            float caret_rel = 0.0f;
+            if (focused) {
+                caret_rel = canvas_.caret_x(text, set_caret_, inner_w, ist, &scroll);
+                input_scroll_[focus_id] = scroll;
+            }
+            float full_w = canvas_.measure_text_width(text, ist);
+            float draw_x = tx - scroll;
+            canvas_.push_axis_clip(Rect{rc.l + 6.0f, rc.t + 1.0f, rc.r - 6.0f, rc.b - 1.0f});
+            if (focused && set_sel_all_ && !text.empty()) {
+                canvas_.fill_rrect(Rect{draw_x - 2.0f, cyi - font * 0.82f, draw_x + full_w + 3.0f, cyi + font * 0.82f}, 3.5f,
+                                   rgba(col::kAccent, 0.32f));
+            }
+            if (!text.empty())
+                text_v(canvas_, text, draw_x, cyi, full_w + 16.0f, font, 400, fam, rgba(col::kText));
+            canvas_.pop_axis_clip();
+            if (focused && !set_sel_all_ && std::fmod(now_, 1.06) < 0.56) {
+                float cx = tx + caret_rel;
+                canvas_.draw_line(cx, cyi - font * 0.78f, cx, cyi + font * 0.78f, rgba(col::kText, 0.95f), 1.5f);
+            }
+        }
+    }
+    regions_.push_back({id, rc});
+}
+
 void AppUi::Impl::draw_modal_settings(const Rect& p) {
     canvas_.fill_rrect_vgrad(p, 12.0f, rgba(0x1B1F26), rgba(0x161A20));
 
@@ -173,8 +213,8 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
     canvas_.draw_glyph(L"\uE713", it, rgba(col::kTextSoft), 11.5f);
     float htx = hx + 30.0f + 11.0f;
     text_v(canvas_, "Settings", htx, hy + 9.0f, 300.0f, 15.5f, 700, "Segoe UI", rgba(col::kText));
-    text_v(canvas_, "Backup location, update feed and reset behavior.", htx, hy + 25.0f, p.r - 54.0f - htx, 10.6f, 400,
-           "Segoe UI", rgba(col::kMuted));
+    text_v(canvas_, "Backup location, update feed, reset behavior and old guest login.", htx, hy + 25.0f, p.r - 54.0f - htx,
+           10.6f, 400, "Segoe UI", rgba(col::kMuted));
     {
         Rect xr{p.r - 18.0f - 26.0f, hy + 2.0f, p.r - 18.0f, hy + 28.0f};
         float hv = hover_val(ID_SETTINGS_CLOSE), pv = press_val(ID_SETTINGS_CLOSE);
@@ -184,8 +224,208 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
     }
     canvas_.draw_line(p.l + 18.0f, p.t + 58.0f, p.r - 18.0f, p.t + 58.0f, rgba(col::kBorderSoft), 1.0f);
 
-    const float ix = p.l + 18.0f, ir = p.r - 18.0f, iw = ir - ix;
+    // ---- Left sidebar: settings sections.
+    Rect sb{p.l + 12.0f, p.t + 66.0f, p.l + 160.0f, p.b - 12.0f};
+    canvas_.fill_rrect(sb, 10.0f, rgba(0x12161B));
+    canvas_.stroke_rrect(sb, 10.0f, rgba(col::kBorderSoft), 1.0f);
+    struct TabDef {
+        int id;
+        int tab;
+        const wchar_t* glyph;
+        const char* title;
+        const char* sub;
+    };
+    const TabDef tabs[2] = {
+        {ID_SETTINGS_TAB_GENERAL, 0, L"\uE713", "General", "Backup & updates"},
+        {ID_SETTINGS_TAB_OLD, 1, L"\uE77B", "Old Guest ID", "Restore a backup"},
+    };
+    for (int i = 0; i < 2; ++i) {
+        Rect tr{sb.l + 8.0f, sb.t + 8.0f + i * 56.0f, sb.r - 8.0f, sb.t + 8.0f + i * 56.0f + 50.0f};
+        const bool sel = set_tab_ == tabs[i].tab;
+        const float hv = hover_val(tabs[i].id);
+        if (sel) {
+            canvas_.fill_rrect(tr, 8.0f, rgba(col::kGold, 0.13f));
+            canvas_.stroke_rrect(tr, 8.0f, rgba(col::kGold, 0.34f), 1.0f);
+            canvas_.fill_rrect(Rect{tr.l, tr.t + 10.0f, tr.l + 3.0f, tr.b - 10.0f}, 1.5f, rgba(col::kGold));
+        } else {
+            canvas_.fill_rrect(tr, 8.0f, rgba(0xFFFFFF, 0.045f * hv));
+        }
+        Rect ic{tr.l + 11.0f, tr.cy() - 11.0f, tr.l + 33.0f, tr.cy() + 11.0f};
+        canvas_.fill_rrect(ic, 6.0f, rgba(sel ? col::kGold : 0xFFFFFF, sel ? 0.16f : 0.06f));
+        canvas_.draw_glyph(tabs[i].glyph, ic, sel ? rgba(col::kGoldHi) : mix(rgba(col::kMuted), rgba(col::kText), hv),
+                           10.5f);
+        const float ttx = ic.r + 9.0f;
+        const float twd = tr.r - 8.0f - ttx;
+        text_v(canvas_, tabs[i].title, ttx, tr.cy() - 7.0f, twd, 11.4f, 600, "Segoe UI",
+               sel ? rgba(col::kText) : mix(rgba(col::kTextSoft), rgba(col::kText), hv));
+        text_v(canvas_, tabs[i].sub, ttx, tr.cy() + 8.0f, twd, 9.4f, 400, "Segoe UI",
+               sel ? rgba(col::kGoldHi) : rgba(col::kMuted));
+        regions_.push_back({tabs[i].id, tr});
+    }
+    {
+        // Small note pinned to the bottom of the sidebar.
+        Rect hb{sb.l + 12.0f, sb.b - 74.0f, sb.r - 10.0f, sb.b - 12.0f};
+        canvas_.draw_glyph(L"\uE72E", Rect{hb.l, hb.t, hb.l + 14.0f, hb.t + 14.0f}, rgba(col::kDim), 9.0f);
+        TextStyle hst = mk(9.4f, 400, "Segoe UI");
+        hst.line_height = 13.2f;
+        canvas_.draw_wrapped("Old guest IDs stay saved in your Backup folder — never lost after a reset.", hb.l, hb.t + 19.0f,
+                             hb.w(), 40.0f, hst, rgba(col::kDim), true);
+    }
+
+    const float ix = sb.r + 14.0f, ir = p.r - 16.0f, iw = ir - ix;
     float y = p.t + 70.0f;
+
+    // ========================================================================
+    // Old Guest ID Login
+    // ========================================================================
+    if (set_tab_ == 1) {
+        text_v(canvas_, "Old Guest ID Login", ix, y + 6.0f, iw, 13.0f, 700, "Segoe UI", rgba(col::kText));
+        text_v(canvas_, "Restore a guest ID saved in your Backup folder and log straight back into it.", ix, y + 24.0f, iw,
+               10.1f, 400, "Segoe UI", rgba(col::kMuted));
+        text_v(canvas_, "SAVED GUEST IDS", ix + 1.0f, y + 46.0f, iw, 8.8f, 700, "Segoe UI", rgba(col::kMuted));
+
+        // ---- Saved guest list (scrollable).
+        Rect lrc{ix, y + 56.0f, ir, y + 186.0f};
+        old_list_rc_ = lrc;
+        canvas_.fill_rrect(lrc, 8.0f, rgba(0x12161B));
+        canvas_.stroke_rrect(lrc, 8.0f, rgba(col::kBorderSoft), 1.0f);
+        const float pad = 4.0f, row_h = 28.0f, step = 30.0f;
+        const float view_h = lrc.h() - pad * 2.0f;
+        const int n = static_cast<int>(old_list_.size());
+        old_list_max_scroll_ = std::max(0.0f, static_cast<float>(n) * step - view_h);
+        old_list_scroll_ = clampf(old_list_scroll_, 0.0f, old_list_max_scroll_);
+        if (n == 0) {
+            canvas_.draw_glyph(L"\uE77B", Rect{lrc.cx() - 10.0f, lrc.t + 24.0f, lrc.cx() + 10.0f, lrc.t + 44.0f},
+                               rgba(col::kDim), 13.0f);
+            text_v(canvas_, backup_scanning_ ? "Scanning the Backup folder…" : "No verified guest backups found yet.",
+                   lrc.l + 12.0f, lrc.t + 57.0f, lrc.w() - 24.0f, 11.0f, 600, "Segoe UI", rgba(col::kTextSoft),
+                   Align::Center);
+            text_v(canvas_, "Reset a game once (or add a backup) and its guest ID will appear here.", lrc.l + 12.0f,
+                   lrc.t + 76.0f, lrc.w() - 24.0f, 9.8f, 400, "Segoe UI", rgba(col::kMuted), Align::Center);
+        } else {
+            const bool scrollable = old_list_max_scroll_ > 0.0f;
+            Rect inner{lrc.l + pad + 1.0f, lrc.t + pad, lrc.r - pad - (scrollable ? 8.0f : 1.0f), lrc.b - pad};
+            canvas_.push_axis_clip(inner);
+            for (int i = 0; i < n; ++i) {
+                const float rt = inner.t + static_cast<float>(i) * step - old_list_scroll_;
+                Rect rr{inner.l, rt + 1.0f, inner.r, rt + row_h - 1.0f};
+                if (rr.b < inner.t || rr.t > inner.b) continue;
+                const BackupSummary& b = old_list_[i];
+                const int rid = ID_SETTINGS_OLD_ROW + i;
+                const bool sel = old_sel_ == i;
+                const float hv = hover_val(rid);
+                if (sel) {
+                    canvas_.fill_rrect(rr, 6.0f, rgba(col::kGold, 0.13f));
+                    canvas_.stroke_rrect(rr, 6.0f, rgba(col::kGold, 0.34f), 1.0f);
+                } else if (hv > 0.01f) {
+                    canvas_.fill_rrect(rr, 6.0f, rgba(0xFFFFFF, 0.05f * hv));
+                }
+                canvas_.fill_circle(rr.l + 11.0f, rr.cy(), 2.6f, sel ? rgba(col::kGold) : rgba(col::kMuted, 0.8f));
+                const float app_x = rr.r - 8.0f - 104.0f;
+                const float date_x = app_x - 6.0f - 66.0f;
+                const float ux = rr.l + 21.0f;
+                const float uw = std::max(20.0f, date_x - 6.0f - ux);
+                text_v(canvas_, b.guest_uid, ux, rr.cy(), uw, 11.2f, 600, "Consolas",
+                       sel ? rgba(col::kText) : rgba(col::kTextSoft));
+                std::string dt = b.created_at.size() >= 10 ? b.created_at.substr(0, 10) : b.created_at;
+                text_v(canvas_, dt, date_x, rr.cy(), 66.0f, 8.8f, 400, "Consolas", rgba(col::kDim), Align::Right);
+                std::string appn = b.app_name.empty() ? b.package : b.app_name;
+                TextStyle ast = mk(9.6f, 400, "Segoe UI");
+                if (canvas_.measure_text_width(appn, ast) > 104.0f) appn = ellipsize_end(appn, 18);
+                text_v(canvas_, appn, app_x, rr.cy(), 104.0f, 9.6f, 400, "Segoe UI",
+                       sel ? rgba(col::kGoldHi) : rgba(col::kMuted), Align::Right);
+                // Only the visible part of a row reacts to clicks.
+                Rect vr{rr.l, std::max(rr.t, inner.t), rr.r, std::min(rr.b, inner.b)};
+                if (vr.h() > 4.0f) regions_.push_back({rid, vr});
+            }
+            canvas_.pop_axis_clip();
+            if (scrollable) {
+                const float tt = lrc.t + 6.0f, tb = lrc.b - 6.0f;
+                const float frac = view_h / (static_cast<float>(n) * step);
+                float th = std::max(24.0f, (tb - tt) * frac);
+                float ty = tt + (tb - tt - th) * (old_list_scroll_ / old_list_max_scroll_);
+                canvas_.fill_rrect(Rect{lrc.r - 6.0f, tt, lrc.r - 3.0f, tb}, 1.5f, rgba(0xFFFFFF, 0.05f));
+                canvas_.fill_rrect(Rect{lrc.r - 6.0f, ty, lrc.r - 3.0f, ty + th}, 1.5f, rgba(col::kGold, 0.55f));
+            }
+        }
+
+        // ---- Guest UID + password fields.
+        const float uid_w = 150.0f;
+        Rect uid_rc{ix, y + 208.0f, ix + uid_w, y + 240.0f};
+        Rect pass_rc{uid_rc.r + 10.0f, y + 208.0f, ir, y + 240.0f};
+        text_v(canvas_, "Guest UID", ix + 1.0f, y + 198.0f, uid_w, 10.4f, 600, "Segoe UI", rgba(col::kTextSoft));
+        text_v(canvas_, "Guest password", pass_rc.l + 1.0f, y + 198.0f, pass_rc.w(), 10.4f, 600, "Segoe UI",
+               rgba(col::kTextSoft));
+        draw_input_field(ID_SETTINGS_OLD_UID, uid_rc, old_uid_, "10-digit guest ID", 2, 12.0f, "Consolas");
+        draw_input_field(ID_SETTINGS_OLD_PASS, pass_rc, old_pass_, "Password from the backup (optional)", 3, 10.6f,
+                         "Consolas");
+
+        // ---- Status / error / hint panel.
+        Rect st_rc{ix, y + 250.0f, ir, y + 326.0f};
+        const bool busy = old_login_active();
+        if (busy) {
+            canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kGold, 0.08f));
+            canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kGold, 0.26f), 1.0f);
+            float ang = static_cast<float>(std::fmod(now_ * 300.0, 360.0));
+            canvas_.draw_spinner(st_rc.l + 20.0f, st_rc.t + 22.0f, 7.5f, ang, rgba(0x303845), rgba(col::kGold), 2.0f);
+            std::string head = old_busy_ ? (old_stage_.empty() ? old_status_ : old_stage_) : old_status_;
+            if (head.empty()) head = "Working…";
+            text_v(canvas_, head, st_rc.l + 36.0f, st_rc.t + 22.0f, st_rc.w() - 48.0f, 11.4f, 600, "Segoe UI",
+                   rgba(col::kText));
+            std::string sub = old_busy_
+                                  ? (old_status_.empty() || old_status_ == old_stage_
+                                         ? std::string("Restoring the saved guest profile — keep the emulator connected.")
+                                         : old_status_)
+                                  : std::string("Opening the game — waiting for the guest ID to log in…");
+            text_v(canvas_, sub, st_rc.l + 36.0f, st_rc.t + 40.0f, st_rc.w() - 48.0f, 9.8f, 400, "Segoe UI",
+                   rgba(col::kMuted));
+        } else if (!old_error_.empty()) {
+            canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kError, 0.09f));
+            canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kError, 0.32f), 1.0f);
+            canvas_.draw_glyph(L"\uE783", Rect{st_rc.l + 12.0f, st_rc.t + 12.0f, st_rc.l + 28.0f, st_rc.t + 28.0f},
+                               rgba(0xE57A7E), 9.5f);
+            TextStyle est = mk(10.4f, 400, "Segoe UI");
+            est.line_height = 14.8f;
+            canvas_.draw_wrapped(old_error_, st_rc.l + 36.0f, st_rc.t + 10.0f, st_rc.w() - 48.0f, st_rc.h() - 16.0f, est,
+                                 rgba(0xF0A9A5), true);
+        } else if (old_success_ && !old_status_.empty()) {
+            canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kGreen, 0.08f));
+            canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kGreen, 0.28f), 1.0f);
+            canvas_.draw_glyph(L"\uE73E", Rect{st_rc.l + 12.0f, st_rc.t + 12.0f, st_rc.l + 28.0f, st_rc.t + 28.0f},
+                               rgba(col::kGreen), 9.5f);
+            TextStyle sst = mk(10.6f, 400, "Segoe UI");
+            sst.line_height = 15.0f;
+            canvas_.draw_wrapped(old_status_, st_rc.l + 36.0f, st_rc.t + 10.0f, st_rc.w() - 48.0f, st_rc.h() - 16.0f, sst,
+                                 rgba(col::kTextSoft), true);
+        } else {
+            canvas_.fill_rrect(st_rc, 8.0f, rgba(0x12161B));
+            canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kBorderSoft), 1.0f);
+            canvas_.draw_glyph(L"\uE946", Rect{st_rc.l + 12.0f, st_rc.t + 12.0f, st_rc.l + 28.0f, st_rc.t + 28.0f},
+                               rgba(col::kDim), 9.5f);
+            TextStyle hst = mk(9.8f, 400, "Segoe UI");
+            hst.line_height = 14.2f;
+            canvas_.draw_wrapped(
+                "Pick a saved guest ID above or type its UID and password, then press Login. The current guest is backed up "
+                "first, so you can always switch back again.",
+                st_rc.l + 36.0f, st_rc.t + 10.0f, st_rc.w() - 48.0f, st_rc.h() - 16.0f, hst, rgba(col::kMuted), true);
+        }
+
+        // ---- Footer.
+        float by = p.b - 44.0f;
+        canvas_.draw_line(ix, p.b - 54.0f, ir, p.b - 54.0f, rgba(col::kBorderSoft), 1.0f);
+        Rect close_rc{ix, by, ix + 76.0f, by + 32.0f};
+        draw_button(ID_SETTINGS_CLOSE, close_rc, "Close", BtnKind::Ghost, nullptr, true, 7.0f, 11.5f);
+        std::string llabel = busy ? "Logging in…" : "Login to this Guest ID";
+        float lwbtn = 14.0f + 15.0f + 7.0f + tw(canvas_, llabel, 11.8f, 600, "Segoe UI") + 14.0f;
+        Rect login_rc{ir - lwbtn, by, ir, by + 32.0f};
+        draw_button(ID_SETTINGS_OLD_LOGIN, login_rc, llabel, BtnKind::PrimaryGold, busy ? nullptr : L"\uE77B", !busy,
+                    7.0f, 11.8f, false, busy);
+        return;
+    }
+
+    // ========================================================================
+    // General
+    // ========================================================================
 
     // ---- Section 1: backup folder.
     text_v(canvas_, "Backup folder", ix, y, 220.0f, 11.6f, 600, "Segoe UI", rgba(col::kText));
@@ -217,41 +457,8 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
            iw, 10.1f, 400, "Segoe UI", rgba(col::kMuted));
     float row2 = y + 28.0f;
     Rect url_rc{ix, row2, ir, row2 + 32.0f};
-    url_input_rect_ = url_rc;
-    {
-        const bool focused = set_focus_ == 1;
-        TextStyle ist = mk(11.5f, 400, "Segoe UI");
-        if (focused) canvas_.stroke_rrect(url_rc.inset(-2.5f), 9.5f, rgba(col::kAccent, 0.24f), 2.0f);
-        canvas_.fill_rrect(url_rc, 7.0f, rgba(0x0E1116));
-        canvas_.stroke_rrect(url_rc, 7.0f, focused ? rgba(col::kAccent, 0.95f) : rgba(col::kBorder),
-                             focused ? 1.5f : 1.0f);
-        const float tx = url_rc.l + 11.0f;
-        const float cyi = url_rc.cy();
-        const float inner_w = url_rc.w() - 22.0f;
-        if (set_update_url_.empty() && !focused) {
-            text_v(canvas_, "https://example.com/ffguestreset/latest.json", tx, cyi, inner_w, 11.5f, 400, "Segoe UI",
-                   rgba(0x505A68));
-        } else {
-            float scroll = url_text_scroll_;
-            float caret_rel = canvas_.caret_x(set_update_url_, set_caret_, inner_w, ist, &scroll);
-            url_text_scroll_ = scroll;
-            float full_w = canvas_.measure_text_width(set_update_url_, ist);
-            float draw_x = tx - scroll;
-            canvas_.push_axis_clip(Rect{url_rc.l + 6.0f, url_rc.t + 1.0f, url_rc.r - 6.0f, url_rc.b - 1.0f});
-            if (focused && set_sel_all_ && !set_update_url_.empty()) {
-                canvas_.fill_rrect(Rect{draw_x - 2.0f, cyi - 9.5f, draw_x + full_w + 3.0f, cyi + 9.5f}, 3.5f,
-                                   rgba(col::kAccent, 0.32f));
-            }
-            if (!set_update_url_.empty())
-                text_v(canvas_, set_update_url_, draw_x, cyi, full_w + 16.0f, 11.5f, 400, "Segoe UI", rgba(col::kText));
-            canvas_.pop_axis_clip();
-            if (focused && !set_sel_all_ && std::fmod(now_, 1.06) < 0.56) {
-                float cx = tx + caret_rel;
-                canvas_.draw_line(cx, cyi - 9.0f, cx, cyi + 9.0f, rgba(col::kText, 0.95f), 1.5f);
-            }
-        }
-        regions_.push_back({ID_SETTINGS_URL, url_rc});
-    }
+    draw_input_field(ID_SETTINGS_URL, url_rc, set_update_url_, "https://example.com/ffguestreset/latest.json", 1, 12.5f,
+                     "Segoe UI");
     text_v(canvas_, "Releases are verified with an embedded ECDSA signature and SHA-256 before installing.", ix + 2.0f,
            row2 + 42.0f, iw, 9.8f, 400, "Segoe UI", rgba(col::kDim));
 

@@ -119,9 +119,13 @@ void do_reset_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_
 }
 
 void do_watch_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev, int idx, std::string old_uid,
-                     std::shared_ptr<std::atomic_bool> cancel, int gen) {
+                     std::shared_ptr<std::atomic_bool> cancel, int gen, bool for_old_login) {
     const AppDef& app = installed_apps()[idx];
-    bus->post(log_ev("info", "Opening " + app.name + " — waiting for the new guest ID (up to 150 s)…"));
+    if (for_old_login) {
+        bus->post(log_ev("info", "Opening " + app.name + " — waiting for guest ID " + old_uid + " to log in…"));
+    } else {
+        bus->post(log_ev("info", "Opening " + app.name + " — waiting for the new guest ID (up to 150 s)…"));
+    }
     bool launched = false;
     try {
         launched = dev->launch(app.package);
@@ -133,6 +137,7 @@ void do_watch_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev,
     w.idx = idx;
     w.watch_gen = gen;
     w.old_uid = old_uid;
+    w.for_old_login = for_old_login;
     if (!launched) {
         bus->post(log_ev("warn", "Could not open the game automatically — open it and sign in as guest to finish."));
         w.watch_status = 4;
@@ -157,12 +162,81 @@ void do_scan_worker(std::shared_ptr<EventBus> bus, fs::path root) {
     bus->post(std::move(e));
 }
 
-void do_check_worker(std::shared_ptr<EventBus> bus, std::string url, bool manual) {
+void do_check_worker(std::shared_ptr<EventBus> bus, std::string url, bool manual, bool silent) {
     Ev e;
     e.type = Ev::Type::UpdateCheckEv;
     e.manual = manual;
+    e.silent = silent;
     e.check = check_for_updates(url, current_version());
     bus->post(std::move(e));
+}
+
+void do_old_login_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_in, BackupSummary backup,
+                         AppConfig cfg) {
+    auto log = [&](const std::string& level, const std::string& msg) { bus->post(log_ev(level, msg)); };
+    auto stage = [&](const std::string& label) {
+        Ev e;
+        e.type = Ev::Type::OldLoginStage;
+        e.label = label;
+        bus->post(std::move(e));
+    };
+    Ev done;
+    done.type = Ev::Type::OldLoginDone;
+    done.backup_path = backup.path;
+    try {
+        std::shared_ptr<Device> dev = dev_in;
+        if (!dev) {
+            FFManager mgr;
+            dev = mgr.connect();
+            if (!dev) throw CoreError(mgr.error.empty() ? "Emulator not connected" : mgr.error);
+            done.dev = dev;
+            done.serial = dev->serial();
+            done.su = dev->su();
+        }
+        const std::string pkg = backup.package;
+        int app_idx = -1;
+        for (size_t i = 0; i < installed_apps().size(); ++i) {
+            if (installed_apps()[i].package == pkg) app_idx = static_cast<int>(i);
+        }
+        if (app_idx < 0) throw BackupError("The backup belongs to an unsupported game package: " + pkg);
+        const AppDef& app = installed_apps()[app_idx];
+        done.idx = app_idx;
+
+        OldLoginRequest req;
+        req.package = pkg;
+        req.app_name = backup.app_name.empty() ? app.name : backup.app_name;
+        req.guest_uid = backup.guest_uid;
+        req.guest_password = backup.guest_password;
+        req.backup_dir = path_from_utf8(backup.path);
+        req.backups_root = effective_backup_dir(cfg);
+        req.app_version = current_version();
+
+        log("info", "Old guest login: restoring guest ID " + backup.guest_uid + " (" + req.app_name + ")…");
+        OldLoginResult res = dev->login_old_guest(req, log, stage);
+        done.old_uid = res.restored_guest.uid;
+        done.new_guest_uid = res.restored_guest.uid;
+        done.backups = scan_backups(req.backups_root);
+        done.cards_valid = true;
+        snapshot_cards(*dev, done.cards);
+        try {
+            done.android_id = dev->android_id();
+        } catch (...) {
+        }
+        // Confirm the Android ID was never changed by the account cleanup.
+        log("ok", "Guest ID " + res.restored_guest.uid + " restored — opening " + app.name + "…");
+        done.ok = true;
+        bus->post(std::move(done));
+    } catch (const BackupError& e) {
+        log("error", std::string("Old guest login cancelled — nothing on the device was changed: ") + e.what());
+        done.ok = false;
+        done.error = e.what();
+        bus->post(std::move(done));
+    } catch (const std::exception& e) {
+        log("error", std::string("Old guest login failed: ") + e.what());
+        done.ok = false;
+        done.error = e.what();
+        bus->post(std::move(done));
+    }
 }
 
 void do_download_worker(std::shared_ptr<EventBus> bus, UpdateInfo info, std::shared_ptr<std::atomic_bool> cancel) {
@@ -206,6 +280,7 @@ AppUi::Impl::~Impl() {
     if (watch_cancel_) watch_cancel_->store(true);
     if (net_cancel_) net_cancel_->store(true);
     if (reset_thread_.joinable()) reset_thread_.join();
+    if (old_login_thread_.joinable()) old_login_thread_.join();
     for (auto* t : {&connect_thread_, &scan_thread_, &net_thread_, &post_thread_})
         if (t->joinable()) t->detach();
 }
@@ -242,14 +317,23 @@ std::shared_ptr<Device> AppUi::Impl::device_snapshot() {
     return device_;
 }
 
-bool AppUi::Impl::is_update_dismissed(const std::string& ver) const {
-    for (const auto& v : cfg_.dismissed_updates)
-        if (v == ver) return true;
-    return false;
+bool AppUi::Impl::popup_active() const {
+    return update_available_ && !upd_info_.version.empty() && modal_ == Modal::None && popup_until_ > 0.0 &&
+           now_ < popup_until_;
+}
+
+void AppUi::Impl::show_update_popup() {
+    if (!update_available_ || upd_info_.version.empty()) return;
+    if (modal_ != Modal::None) return;
+    double n = mono_now();
+    popup_started_ = n;
+    popup_until_ = n + kPopupSec;
+    next_popup_at_ = n + kPopupEverySec;
+    kick();
 }
 
 float AppUi::Impl::banner_target() const {
-    return (upd_state_ == UpdState::Available && !is_update_dismissed(upd_info_.version)) ? 1.0f : 0.0f;
+    return popup_active() ? 1.0f : 0.0f;
 }
 
 void AppUi::Impl::toast(int kind, const std::string& text) {
@@ -300,9 +384,10 @@ void AppUi::Impl::start_scan() {
 void AppUi::Impl::cancel_watch() {
     if (watch_cancel_) watch_cancel_->store(true);
     watch_active_ = false;
+    watch_for_old_login_ = false;
 }
 
-void AppUi::Impl::start_watch(int idx, const std::string& old_uid) {
+void AppUi::Impl::start_watch(int idx, const std::string& old_uid, bool for_old_login) {
     cancel_watch();
     auto dev = device_snapshot();
     if (!dev) {
@@ -313,17 +398,19 @@ void AppUi::Impl::start_watch(int idx, const std::string& old_uid) {
     watch_cancel_ = token;
     watch_idx_ = idx;
     watch_active_ = true;
+    watch_for_old_login_ = for_old_login;
+    watch_for_old_uid_ = old_uid;
     int gen = ++watch_gen_;
     if (post_thread_.joinable()) post_thread_.detach();
     auto bus = bus_;
-    post_thread_ = std::thread([bus, dev, idx, old_uid, token, gen] {
-        do_watch_worker(bus, dev, idx, old_uid, token, gen);
+    post_thread_ = std::thread([bus, dev, idx, old_uid, token, gen, for_old_login] {
+        do_watch_worker(bus, dev, idx, old_uid, token, gen, for_old_login);
     });
     kick();
 }
 
 void AppUi::Impl::start_reset(int idx) {
-    if (busy_idx_ >= 0 || dev_.connecting || reset_running_.load()) return;
+    if (busy_idx_ >= 0 || dev_.connecting || reset_running_.load() || old_login_active()) return;
     cancel_watch();
     if (reset_thread_.joinable()) reset_thread_.join();
     busy_idx_ = idx;
@@ -338,11 +425,13 @@ void AppUi::Impl::start_reset(int idx) {
     kick();
 }
 
-void AppUi::Impl::start_update_check(bool manual) {
+void AppUi::Impl::start_update_check(bool manual, bool silent) {
     if (net_busy_) return;
+    next_check_at_ = mono_now() + kAutoCheckSec;
     std::string url = effective_update_url(cfg_);
-    upd_error_.clear();
+    if (!manual) upd_error_.clear();
     if (url.empty()) {
+        if (silent) return;
         upd_state_ = UpdState::NotConfigured;
         upd_error_ = "No update server is configured yet.";
         update_available_ = false;
@@ -352,6 +441,7 @@ void AppUi::Impl::start_update_check(bool manual) {
     }
     std::string why;
     if (!is_valid_update_url(url, &why)) {
+        if (silent) return;
         upd_state_ = UpdState::Error;
         upd_error_ = why;
         update_available_ = false;
@@ -360,12 +450,107 @@ void AppUi::Impl::start_update_check(bool manual) {
         return;
     }
     if (net_thread_.joinable()) net_thread_.join();
-    upd_state_ = UpdState::Checking;
-    update_available_ = false;
+    if (!silent) {
+        upd_state_ = UpdState::Checking;
+        update_available_ = false;
+        add_log("info", "Checking for updates: " + url);
+    }
     net_busy_ = true;
-    add_log("info", "Checking for updates: " + url);
     auto bus = bus_;
-    net_thread_ = std::thread([bus, url, manual] { do_check_worker(bus, url, manual); });
+    net_thread_ = std::thread([bus, url, manual, silent] { do_check_worker(bus, url, manual, silent); });
+    kick();
+}
+
+void AppUi::Impl::refresh_old_list() {
+    old_list_.clear();
+    for (const auto& b : backups_) {
+        if (!b.verified || b.legacy || b.guest_uid.empty() || b.package.empty()) continue;
+        bool dup = false;
+        for (const auto& e : old_list_) {
+            if (e.package == b.package && e.guest_uid == b.guest_uid) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) old_list_.push_back(b);
+    }
+    if (old_sel_ >= static_cast<int>(old_list_.size())) old_sel_ = -1;
+    old_list_scroll_ = clampf(old_list_scroll_, 0.0f, old_list_max_scroll_);
+}
+
+void AppUi::Impl::select_old_row(int index) {
+    if (index < 0 || index >= static_cast<int>(old_list_.size())) return;
+    if (old_login_active()) return;
+    const BackupSummary& b = old_list_[index];
+    old_sel_ = index;
+    old_uid_ = b.guest_uid;
+    old_pass_ = b.guest_password;
+    old_error_.clear();
+    old_status_.clear();
+    old_success_ = false;
+    set_focus_ = 0;
+    set_sel_all_ = false;
+    set_caret_ = old_pass_.size();
+    kick();
+}
+
+void AppUi::Impl::request_old_login() {
+    if (old_login_active()) return;
+    if (modal_ != Modal::Settings) return;
+    old_uid_ = trim(old_uid_);
+    old_pass_ = trim(old_pass_);
+    old_error_.clear();
+    old_status_.clear();
+    old_success_ = false;
+    if (old_uid_.empty()) {
+        old_error_ = "Enter the guest UID (or pick one from the list above).";
+        kick();
+        return;
+    }
+    if (old_uid_.find_first_not_of("0123456789") != std::string::npos) {
+        old_error_ = "A guest UID contains digits only.";
+        kick();
+        return;
+    }
+    int found = -1;
+    for (size_t i = 0; i < old_list_.size(); ++i) {
+        if (old_list_[i].guest_uid == old_uid_) {
+            found = static_cast<int>(i);
+            break;
+        }
+    }
+    if (found < 0) {
+        old_error_ = "No verified backup for guest ID " + old_uid_ + " was found in the Backup folder.";
+        kick();
+        return;
+    }
+    const BackupSummary backup = old_list_[found];
+    if (!old_pass_.empty() && !backup.guest_password.empty() && old_pass_ != backup.guest_password) {
+        old_error_ = "The guest password does not match the saved backup for guest ID " + backup.guest_uid + ".";
+        kick();
+        return;
+    }
+    if (!backup.guest_password.empty()) old_pass_ = backup.guest_password;
+    if (dev_.connecting || !dev_.connected) {
+        old_error_ = "Emulator not connected — start it and press Refresh first.";
+        kick();
+        return;
+    }
+    if (busy_idx_ >= 0 || reset_running_.load()) {
+        old_error_ = "Wait for the current reset to finish before logging in to an old guest ID.";
+        kick();
+        return;
+    }
+    old_sel_ = found;
+    cancel_watch();
+    if (old_login_thread_.joinable()) old_login_thread_.join();
+    old_busy_ = true;
+    old_stage_ = "Preparing…";
+    old_status_ = "Starting old guest login…";
+    auto bus = bus_;
+    auto dev = device_snapshot();
+    AppConfig cfg = cfg_;
+    old_login_thread_ = std::thread([bus, dev, backup, cfg] { do_old_login_worker(bus, dev, backup, cfg); });
     kick();
 }
 
@@ -374,6 +559,12 @@ void AppUi::Impl::start_download() {
     if (busy_idx_ >= 0) {
         upd_error_ = "Wait for the current reset to finish before installing an update.";
         toast(2, "Reset in progress — install the update afterwards");
+        kick();
+        return;
+    }
+    if (old_login_active()) {
+        upd_error_ = "Wait for the old guest login to finish before installing an update.";
+        toast(2, "Old guest login in progress — install the update afterwards");
         kick();
         return;
     }
@@ -422,6 +613,8 @@ void AppUi::Impl::handle_event(const Ev& e) {
         case Ev::Type::UpdateCheckEv: on_update_check(e); break;
         case Ev::Type::UpdateProgress: on_update_progress(e); break;
         case Ev::Type::UpdateDownload: on_update_download(e); break;
+        case Ev::Type::OldLoginStage: on_old_login_stage(e); break;
+        case Ev::Type::OldLoginDone: on_old_login_done(e); break;
     }
 }
 
@@ -524,6 +717,7 @@ void AppUi::Impl::on_reset_done(const Ev& e) {
     if (e.ok) {
         backups_ = e.backups;
         backup_error_.clear();
+        refresh_old_list();
         if (e.fail_kind == 0) {
             std::string msg = "Guest reset complete — backup verified (";
             msg += e.backup_files > 0 ? std::to_string(e.backup_files) + " files, " + format_bytes(e.backup_bytes) : format_bytes(e.backup_bytes);
@@ -564,6 +758,50 @@ void AppUi::Impl::on_watch_done(const Ev& e) {
     watch_active_ = false;
     const int widx = e.idx == 1 ? 1 : 0;
     const AppDef& app = installed_apps()[widx];
+    if (e.for_old_login) {
+        watch_for_old_login_ = false;
+        const std::string target = e.old_uid;
+        switch (e.watch_status) {
+            case 1: {
+                cards_[widx].guest = e.guest;
+                guest_changed_[widx] = mono_now();
+                reset_ok_at_[widx] = mono_now();
+                old_success_ = true;
+                old_error_.clear();
+                old_status_ = "Logged in to guest ID " + (e.guest.uid.empty() ? target : e.guest.uid) + " — game is open.";
+                add_log("ok", app.name + ": logged in to old guest ID " + (e.guest.uid.empty() ? target : e.guest.uid));
+                toast(1, "Logged in to guest ID " + (e.guest.uid.empty() ? target : e.guest.uid));
+                break;
+            }
+            case 0:
+                cards_[widx].guest = e.guest;
+                guest_changed_[widx] = mono_now();
+                old_success_ = false;
+                old_status_.clear();
+                old_error_ = "The game logged in as guest ID " + e.guest.uid + " instead of " + target + ".";
+                add_log("warn", app.name + ": game is using guest ID " + e.guest.uid + " instead of restored " + target);
+                toast(3, "Game opened a different guest ID — try again");
+                break;
+            case 2:
+                old_success_ = false;
+                old_status_.clear();
+                old_error_ = "Timed out waiting for the game to load guest ID " + target +
+                             ". Open the game and check the guest login.";
+                add_log("warn", app.name + ": timed out waiting for guest ID " + target + " to load in the game");
+                toast(2, "Waiting for guest ID " + target + " — open the game to check");
+                break;
+            case 4:
+                old_success_ = false;
+                old_status_.clear();
+                old_error_ = "Guest ID " + target + " was restored, but the game could not be opened automatically.";
+                add_log("warn", "Could not open the game automatically — open it manually to finish the old guest login.");
+                toast(2, "Old guest restored — open the game manually");
+                break;
+            default: break;
+        }
+        kick();
+        return;
+    }
     switch (e.watch_status) {
         case 0:
             cards_[widx].guest = e.guest;
@@ -595,6 +833,7 @@ void AppUi::Impl::on_backup_scan(const Ev& e) {
     } else {
         backups_ = e.backups;
         backup_error_.clear();
+        refresh_old_list();
     }
     kick();
 }
@@ -602,33 +841,102 @@ void AppUi::Impl::on_backup_scan(const Ev& e) {
 void AppUi::Impl::on_update_check(const Ev& e) {
     net_busy_ = false;
     upd_ever_checked_ = true;
-    upd_error_.clear();
+    const UpdState prev = upd_state_;
+    const bool was_available = upd_state_ == UpdState::Available && update_available_ && !upd_info_.version.empty();
+    const std::string prev_ver = upd_info_.version;
+    if (!e.silent) upd_error_.clear();
     switch (e.check.status) {
-        case UpdateCheckStatus::UpdateAvailable:
+        case UpdateCheckStatus::UpdateAvailable: {
             upd_state_ = UpdState::Available;
             upd_info_ = e.check.info;
             update_available_ = true;
-            add_log("ok", "Update available: v" + upd_info_.version + " (installed v" + current_version() + ", " + format_bytes(upd_info_.size) + ")");
-            if (!is_update_dismissed(upd_info_.version)) toast(0, "Update " + upd_info_.version + " is available");
+            upd_error_.clear();
+            if (!was_available || prev_ver != upd_info_.version) {
+                add_log("ok", "Update available: v" + upd_info_.version + " (installed v" + current_version() + ", " +
+                                  format_bytes(upd_info_.size) + ")");
+                show_update_popup();
+            }
             break;
+        }
         case UpdateCheckStatus::UpToDate:
             upd_state_ = UpdState::UpToDate;
             upd_info_ = UpdateInfo{};
             update_available_ = false;
-            add_log("ok", "You are up to date (v" + current_version() + ").");
+            popup_until_ = 0.0;
+            if (!e.silent || prev != UpdState::UpToDate) add_log("ok", "You are up to date (v" + current_version() + ").");
             break;
         case UpdateCheckStatus::NotConfigured:
+            if (e.silent) break;
             upd_state_ = UpdState::NotConfigured;
             upd_error_ = e.check.error;
             update_available_ = false;
             if (e.manual) add_log("info", "Update check skipped: no update server is configured.");
             break;
         default:
+            if (e.silent) {
+                // A background check must never hide a known update because of a transient network error.
+                if (prev == UpdState::Available || prev == UpdState::UpToDate) {
+                    upd_state_ = prev;
+                } else {
+                    upd_state_ = UpdState::Error;
+                    upd_error_ = e.check.error.empty() ? "Update check failed" : e.check.error;
+                }
+                break;
+            }
             upd_state_ = UpdState::Error;
             upd_error_ = e.check.error.empty() ? "Update check failed" : e.check.error;
             update_available_ = false;
             add_log(e.manual ? "error" : "warn", "Update check failed: " + upd_error_);
             break;
+    }
+    kick();
+}
+
+void AppUi::Impl::on_old_login_stage(const Ev& e) {
+    if (!old_busy_) return;
+    old_stage_ = e.label;
+    old_status_ = e.label;
+    add_log("step", e.label);
+    kick();
+}
+
+void AppUi::Impl::on_old_login_done(const Ev& e) {
+    old_busy_ = false;
+    old_stage_.clear();
+    if (e.cards_valid) {
+        for (int i = 0; i < 2; ++i) {
+            cards_[i].installed = e.cards[i].installed;
+            cards_[i].version = e.cards[i].version;
+            cards_[i].guest = e.cards[i].guest;
+        }
+    }
+    if (e.dev) {
+        std::lock_guard<std::mutex> lk(dev_mu_);
+        device_ = e.dev;
+        dev_.connected = true;
+        dev_.connecting = false;
+        dev_.serial = e.serial;
+        dev_.su = e.su;
+    }
+    if (!e.android_id.empty()) dev_.android_id = e.android_id;
+    if (e.ok) {
+        backups_ = e.backups;
+        backup_error_.clear();
+        refresh_old_list();
+        old_success_ = true;
+        old_error_.clear();
+        const std::string restored = e.old_uid.empty() ? e.new_guest_uid : e.old_uid;
+        old_status_ = "Guest ID " + restored + " restored — opening the game…";
+        if (e.idx >= 0 && e.idx < 2) {
+            cards_[e.idx].guest.uid = restored;
+            start_watch(e.idx, restored, true);
+        }
+        toast(1, "Guest ID " + restored + " restored — opening the game");
+    } else {
+        old_success_ = false;
+        old_status_.clear();
+        old_error_ = e.error.empty() ? "Old guest login failed." : e.error;
+        toast(3, "Old guest login failed: " + ellipsize_end(old_error_, 64));
     }
     kick();
 }
@@ -678,6 +986,10 @@ void AppUi::Impl::open_modal(Modal m) {
     modal_anim_ = 0.0f;
     hot_ = 0;
     active_press_ = 0;
+    // Hide the update popup while a dialog is open and schedule the next one.
+    popup_until_ = 0.0;
+    popup_started_ = 0.0;
+    if (update_available_) next_popup_at_ = mono_now() + kPopupEverySec;
     kick();
 }
 
@@ -703,9 +1015,20 @@ void AppUi::Impl::open_settings_modal() {
     set_error_.clear();
     set_focus_ = 0;
     set_caret_ = set_update_url_.size();
-    url_text_scroll_ = 0.0f;
+    for (float& s : input_scroll_) s = 0.0f;
     set_sel_all_ = false;
     high_surrogate_ = 0;
+    set_tab_ = 0;
+    if (!old_login_active()) {
+        old_uid_.clear();
+        old_pass_.clear();
+        old_status_.clear();
+        old_error_.clear();
+        old_sel_ = -1;
+        old_list_scroll_ = 0.0f;
+        old_success_ = false;
+    }
+    refresh_old_list();
     open_modal(Modal::Settings);
 }
 
@@ -715,7 +1038,7 @@ void AppUi::Impl::open_updates_modal() {
 }
 
 void AppUi::Impl::request_inject(int idx) {
-    if (busy_idx_ >= 0 || dev_.connecting || modal_ != Modal::None) return;
+    if (busy_idx_ >= 0 || dev_.connecting || modal_ != Modal::None || old_login_active()) return;
     const AppDef& app = installed_apps()[idx];
     if (!dev_.connected) {
         toast(2, "Emulator not connected — start it and press Refresh first");
@@ -787,12 +1110,19 @@ void AppUi::Impl::save_settings() {
     add_log("ok", "Settings saved (backup folder: " + path_utf8(backup_dir_) + ").");
     toast(1, "Settings saved");
     if (bdir_changed) start_scan();
+    if (!cfg_.auto_check_updates || update_url_.empty()) {
+        next_check_at_ = 0.0;
+    } else if (next_check_at_ <= 0.0) {
+        next_check_at_ = mono_now() + kAutoCheckSec;
+    }
     if (url_changed) {
         update_available_ = false;
         upd_state_ = UpdState::Idle;
         upd_error_.clear();
         upd_info_ = UpdateInfo{};
         upd_ever_checked_ = false;
+        popup_until_ = 0.0;
+        popup_started_ = 0.0;
         if (cfg_.auto_check_updates && !update_url_.empty()) start_update_check(false);
     }
 }
@@ -833,15 +1163,63 @@ void AppUi::Impl::browse_folder() {
     kick();
 }
 
-void AppUi::Impl::dismiss_update() {
-    if (upd_info_.version.empty()) return;
-    if (!is_update_dismissed(upd_info_.version)) {
-        cfg_.dismissed_updates.push_back(upd_info_.version);
-        std::string err;
-        if (!cfg_.save(&err)) add_log("warn", "Could not save settings: " + err);
+std::string* AppUi::Impl::active_text() {
+    if (set_focus_ == 1) return &set_update_url_;
+    if (set_focus_ == 2) return &old_uid_;
+    if (set_focus_ == 3) return &old_pass_;
+    return nullptr;
+}
+
+void AppUi::Impl::active_insert(const std::string& t) {
+    std::string* dst = active_text();
+    if (!dst) return;
+    std::string filtered;
+    filtered.reserve(t.size());
+    for (char ch : t) {
+        unsigned char u = static_cast<unsigned char>(ch);
+        if (u < 0x20 || u == 0x7F) continue;
+        if (set_focus_ == 2) {
+            // Guest UID: digits only.
+            if (ch < '0' || ch > '9') continue;
+        } else if (set_focus_ == 3) {
+            // Guest password: hex letters and digits only.
+            bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+            if (!ok) continue;
+        }
+        filtered.push_back(ch);
     }
-    add_log("info", "Update v" + upd_info_.version + " hidden until a newer version is published.");
+    if (filtered.empty()) return;
+    size_t limit = set_focus_ == 2 ? 24 : (set_focus_ == 3 ? 128 : 800);
+    if (set_caret_ > dst->size()) set_caret_ = dst->size();
+    size_t room = dst->size() >= limit ? 0 : limit - dst->size();
+    if (filtered.size() > room) filtered.resize(room);
+    if (filtered.empty()) return;
+    dst->insert(set_caret_, filtered);
+    set_caret_ += filtered.size();
+    if (set_focus_ == 1)
+        set_error_.clear();
+    else
+        old_error_.clear();
     kick();
+}
+
+void AppUi::Impl::paste_active() {
+    if (!active_text()) return;
+    if (!OpenClipboard(hwnd_)) return;
+    std::string text;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) {
+            text = wide_to_utf8(p);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    std::string clean;
+    for (char ch : text) {
+        if (ch != '\r' && ch != '\n' && ch != '\t') clean.push_back(ch);
+    }
+    clean = trim(clean);
+    if (!clean.empty()) active_insert(clean);
 }
 
 void AppUi::Impl::open_backup_folder(const std::string& dir) {
@@ -875,36 +1253,10 @@ void AppUi::Impl::clear_log() {
     kick();
 }
 
-void AppUi::Impl::url_insert(const std::string& t) {
-    if (set_caret_ > set_update_url_.size()) set_caret_ = set_update_url_.size();
-    if (set_update_url_.size() + t.size() > 800) return;
-    set_update_url_.insert(set_caret_, t);
-    set_caret_ += t.size();
-    set_error_.clear();
-    kick();
-}
-
-void AppUi::Impl::paste_url() {
-    if (!OpenClipboard(hwnd_)) return;
-    std::string text;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) {
-            text = wide_to_utf8(p);
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    std::string clean;
-    for (char ch : text) {
-        if (ch != '\r' && ch != '\n' && ch != '\t') clean.push_back(ch);
-    }
-    clean = trim(clean);
-    if (!clean.empty()) url_insert(clean);
-}
-
 void AppUi::Impl::on_click(int id) {
     if (id == ID_MODAL_BLOCK || id == ID_NONE) return;
-    if (modal_ == Modal::Settings && id != ID_SETTINGS_URL) set_focus_ = 0;
+    if (modal_ == Modal::Settings && id != ID_SETTINGS_URL && id != ID_SETTINGS_OLD_UID && id != ID_SETTINGS_OLD_PASS)
+        set_focus_ = 0;
 
     switch (id) {
         // ---- title bar
@@ -913,7 +1265,7 @@ void AppUi::Impl::on_click(int id) {
 
         // ---- main controls
         case ID_REFRESH:
-            if (busy_idx_ < 0 && !dev_.connecting) start_connect();
+            if (busy_idx_ < 0 && !dev_.connecting && !old_login_active()) start_connect();
             return;
         case ID_INJECT_FFMAX:
             if (modal_ == Modal::None) request_inject(0);
@@ -936,11 +1288,17 @@ void AppUi::Impl::on_click(int id) {
         case ID_CHECK_UPDATES:
             if (modal_ == Modal::None) open_updates_modal();
             return;
+        case ID_BANNER_OPEN:
         case ID_BANNER_INSTALL:
-            if (modal_ == Modal::None) open_modal(Modal::Updates);
+            if (modal_ == Modal::None) open_updates_modal();
             return;
-        case ID_BANNER_LATER:
-            if (modal_ == Modal::None) dismiss_update();
+        case ID_BANNER_CLOSE:
+            if (modal_ == Modal::None) {
+                popup_until_ = 0.0;
+                popup_started_ = 0.0;
+                next_popup_at_ = mono_now() + kPopupEverySec;
+                kick();
+            }
             return;
         case ID_COPY_LOG:
             if (modal_ == Modal::None) copy_log();
@@ -972,6 +1330,25 @@ void AppUi::Impl::on_click(int id) {
         case ID_SETTINGS_CANCEL:
             close_modal();
             return;
+        case ID_SETTINGS_TAB_GENERAL:
+            if (modal_ == Modal::Settings) {
+                set_tab_ = 0;
+                set_focus_ = 0;
+                set_sel_all_ = false;
+                set_error_.clear();
+                kick();
+            }
+            return;
+        case ID_SETTINGS_TAB_OLD:
+            if (modal_ == Modal::Settings) {
+                set_tab_ = 1;
+                set_focus_ = 0;
+                set_sel_all_ = false;
+                old_error_.clear();
+                refresh_old_list();
+                kick();
+            }
+            return;
         case ID_SETTINGS_BROWSE:
             browse_folder();
             return;
@@ -982,16 +1359,44 @@ void AppUi::Impl::on_click(int id) {
                 toast(2, "That backup folder does not exist yet");
             return;
         case ID_SETTINGS_URL: {
-            if (modal_ != Modal::Settings) return;
+            if (modal_ != Modal::Settings || set_tab_ != 0) return;
             set_focus_ = 1;
+            set_sel_all_ = false;
             TextStyle ist = mk(12.5f, 400, "Segoe UI");
-            float inner_x = url_input_rect_.l + 12.0f;
-            float inner_w = url_input_rect_.w() - 24.0f;
-            float rel = mouse_x_ - inner_x + url_text_scroll_;
+            float inner_x = input_rect_[1].l + 11.0f;
+            float inner_w = input_rect_[1].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[1];
             set_caret_ = canvas_.hit_text_index(set_update_url_, rel, ist, inner_w, 0.0f);
             kick();
             return;
         }
+        case ID_SETTINGS_OLD_UID: {
+            if (modal_ != Modal::Settings || set_tab_ != 1) return;
+            set_focus_ = 2;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[2].l + 11.0f;
+            float inner_w = input_rect_[2].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[2];
+            set_caret_ = canvas_.hit_text_index(old_uid_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_SETTINGS_OLD_PASS: {
+            if (modal_ != Modal::Settings || set_tab_ != 1) return;
+            set_focus_ = 3;
+            set_sel_all_ = false;
+            TextStyle ist = mk(10.6f, 400, "Consolas");
+            float inner_x = input_rect_[3].l + 11.0f;
+            float inner_w = input_rect_[3].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[3];
+            set_caret_ = canvas_.hit_text_index(old_pass_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_SETTINGS_OLD_LOGIN:
+            request_old_login();
+            return;
         case ID_SETTINGS_AUTOCHECK:
             set_auto_check_ = !set_auto_check_;
             set_error_.clear();
@@ -1028,6 +1433,9 @@ void AppUi::Impl::on_click(int id) {
             open_settings_modal();
             return;
         default:
+            if (id >= ID_SETTINGS_OLD_ROW && id < ID_SETTINGS_OLD_ROW + 100) {
+                select_old_row(id - ID_SETTINGS_OLD_ROW);
+            }
             return;
     }
 }
