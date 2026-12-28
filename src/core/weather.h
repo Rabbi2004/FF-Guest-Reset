@@ -40,6 +40,15 @@ struct SolarInfo {
 inline constexpr double kRajshahiLat = 24.3745;
 inline constexpr double kRajshahiLon = 88.6042;
 
+// QA / debug overrides for screenshot verification (inert unless set):
+//   FFGR_FORCE_HOUR       fractional Asia/Dhaka civil hour 0..24
+//   FFGR_FORCE_MONTH      civil month 1..12 (season + solar declination)
+//   FFGR_FORCE_DAY        civil day-of-month 1..31
+//   FFGR_FORCE_WMO_CODE   synthesize a live observation from this WMO code
+//   FFGR_FORCE_SEASONAL   1 => use the month-based climate model (expired cache)
+// The clock overrides feed dhaka_now(); the weather overrides make
+// weather_snapshot() bypass the cache and the network entirely.
+
 // Current civil date/time in Asia/Dhaka.  hour is fractional 0..24.
 void dhaka_now(int& year, int& month, int& day, double& hour);
 

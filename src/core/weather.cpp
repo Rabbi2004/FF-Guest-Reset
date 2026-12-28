@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <thread>
@@ -29,6 +30,75 @@ int day_of_year(int y, int m, int d) {
 }
 
 double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// ---------------------------------------------------------------------------
+// QA / debug overrides (screenshot verification of the splash).
+//
+// These environment variables force the Dhaka clock and the weather observation
+// so specific scenarios (winter fog at dawn, monsoon thunderstorm at midday,
+// clear summer night, expired-cache fallback) can be reproduced on demand.  They
+// are inert unless set, so shipping builds behave normally.
+//   FFGR_FORCE_HOUR       fractional civil hour 0..24 (Asia/Dhaka)
+//   FFGR_FORCE_MONTH      civil month 1..12 (drives season + solar declination)
+//   FFGR_FORCE_DAY        civil day-of-month 1..31
+//   FFGR_FORCE_WMO_CODE   synthesize a live observation from this WMO code
+//   FFGR_FORCE_SEASONAL   1 => use the month-based climate model (expired cache)
+// ---------------------------------------------------------------------------
+bool env_present(const char* name, char (&buf)[64]) {
+    buf[0] = '\0';
+    return GetEnvironmentVariableA(name, buf, sizeof(buf)) > 0 && buf[0] != '\0';
+}
+
+bool env_double(const char* name, double& out) {
+    char buf[64];
+    if (!env_present(name, buf)) return false;
+    char* end = nullptr;
+    const double v = std::strtod(buf, &end);
+    if (end == buf) return false;
+    out = v;
+    return true;
+}
+
+bool env_int(const char* name, int& out) {
+    double d = 0.0;
+    if (!env_double(name, d)) return false;
+    out = static_cast<int>(d);
+    return true;
+}
+
+bool env_flag(const char* name) {
+    char buf[64];
+    if (!env_present(name, buf)) return false;
+    return buf[0] != '0';  // any non-empty, non-"0" value enables the flag
+}
+
+// True when a forced weather path is active (bypasses cache + network entirely).
+bool qa_weather_forced() {
+    int code = 0;
+    return env_int("FFGR_FORCE_WMO_CODE", code) || env_flag("FFGR_FORCE_SEASONAL");
+}
+
+// A plausible synthetic observation for a WMO code, used by FFGR_FORCE_WMO_CODE.
+double epoch_now();  // defined in the live-service section below
+WeatherSnapshot forced_observation(int code) {
+    WeatherSnapshot s;
+    s.valid = true;
+    s.from_cache = false;
+    s.fetched_at = epoch_now();
+    s.weather_code = code;
+    s.kind = sky_kind_for_code(code);
+    s.label = sky_label(s.kind);
+    switch (s.kind) {
+        case SkyKind::Fog: s.temp_c = 16.0; s.humidity = 94.0; s.visibility_m = 900.0; s.cloud_cover = 55.0; break;
+        case SkyKind::Thunderstorm: s.temp_c = 28.0; s.humidity = 91.0; s.visibility_m = 3500.0; s.cloud_cover = 96.0; break;
+        case SkyKind::Rain: s.temp_c = 27.0; s.humidity = 88.0; s.visibility_m = 5000.0; s.cloud_cover = 88.0; break;
+        case SkyKind::Drizzle: s.temp_c = 25.0; s.humidity = 85.0; s.visibility_m = 6000.0; s.cloud_cover = 78.0; break;
+        case SkyKind::Overcast: s.temp_c = 26.0; s.humidity = 75.0; s.visibility_m = 9000.0; s.cloud_cover = 92.0; break;
+        case SkyKind::PartlyCloudy: s.temp_c = 28.0; s.humidity = 68.0; s.visibility_m = 12000.0; s.cloud_cover = 40.0; break;
+        case SkyKind::Clear: s.temp_c = 24.0; s.humidity = 60.0; s.visibility_m = 16000.0; s.cloud_cover = 4.0; break;
+    }
+    return s;
+}
 
 // ---------------------------------------------------------------------------
 // Live service state
@@ -106,6 +176,14 @@ void dhaka_now(int& year, int& month, int& day, double& hour) {
     month = loc.wMonth;
     day = loc.wDay;
     hour = loc.wHour + loc.wMinute / 60.0 + loc.wSecond / 3600.0;
+
+    // QA overrides (inert unless the environment variables are set).
+    double fh = 0.0;
+    if (env_double("FFGR_FORCE_HOUR", fh)) hour = clampd(fh, 0.0, 23.9999);
+    int fm = 0;
+    if (env_int("FFGR_FORCE_MONTH", fm) && fm >= 1 && fm <= 12) month = fm;
+    int fd = 0;
+    if (env_int("FFGR_FORCE_DAY", fd) && fd >= 1 && fd <= 31) day = fd;
 }
 
 SolarInfo solar_info(int year, int month, int day, double local_hour) {
@@ -236,6 +314,16 @@ bool fetch_weather_now(WeatherSnapshot& out) {
 }
 
 WeatherSnapshot weather_snapshot() {
+    // QA overrides bypass the cache and the network entirely for deterministic
+    // screenshot verification.
+    int fcode = 0;
+    if (env_int("FFGR_FORCE_WMO_CODE", fcode)) return forced_observation(fcode);
+    if (env_flag("FFGR_FORCE_SEASONAL")) {
+        int y = 0, mo = 0, d = 0;
+        double hh = 12.0;
+        dhaka_now(y, mo, d, hh);  // honours FFGR_FORCE_HOUR / _MONTH / _DAY
+        return seasonal_default(mo, hh);
+    }
     std::lock_guard<std::mutex> lk(g_mtx);
     if (!g_loaded) {
         g_loaded = true;
@@ -253,6 +341,7 @@ WeatherSnapshot weather_snapshot() {
 }
 
 void weather_start_refresh() {
+    if (qa_weather_forced()) return;  // QA mode: never touch the network or cache
     if (g_fetching.exchange(true)) return;
     std::thread([] {
         WeatherSnapshot s;
@@ -272,6 +361,7 @@ void weather_start_refresh() {
 }
 
 void weather_maybe_refresh(double min_age_sec) {
+    if (qa_weather_forced()) return;
     if (g_fetching.load()) return;
     bool due = false;
     {
@@ -282,6 +372,9 @@ void weather_maybe_refresh(double min_age_sec) {
 }
 
 std::string weather_source_text() {
+    int fcode = 0;
+    if (env_int("FFGR_FORCE_WMO_CODE", fcode)) return "Forced QA observation";
+    if (env_flag("FFGR_FORCE_SEASONAL")) return "Forced QA climate model";
     std::lock_guard<std::mutex> lk(g_mtx);
     if (!g_snap.valid) return "Offline climate model";
     return g_snap.from_cache ? "Cached observation" : "Live · Open-Meteo";

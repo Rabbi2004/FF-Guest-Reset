@@ -434,10 +434,57 @@ static void test_weather_solar() {
     CHECK(mo >= 1 && mo <= 12);
 }
 
+static void test_weather_qa_overrides() {
+    // FFGR_FORCE_MONTH / _DAY / _HOUR pin the Dhaka clock for screenshot QA.
+    _putenv_s("FFGR_FORCE_MONTH", "1");
+    _putenv_s("FFGR_FORCE_DAY", "15");
+    _putenv_s("FFGR_FORCE_HOUR", "6.0");
+    int y = 0, mo = 0, d = 0;
+    double hh = -1.0;
+    ffg::dhaka_now(y, mo, d, hh);
+    CHECK(mo == 1);
+    CHECK(d == 15);
+    CHECK(hh > 5.99 && hh < 6.01);
+
+    // FFGR_FORCE_WMO_CODE synthesizes a matching live observation.
+    _putenv_s("FFGR_FORCE_WMO_CODE", "45");  // winter fog at dawn
+    auto fog = ffg::weather_snapshot();
+    CHECK(fog.valid);
+    CHECK(fog.kind == ffg::SkyKind::Fog);
+    CHECK(fog.visibility_m < 2000.0);
+    CHECK(ffg::weather_source_text() == "Forced QA observation");
+
+    _putenv_s("FFGR_FORCE_WMO_CODE", "95");  // monsoon thunderstorm at midday
+    auto storm = ffg::weather_snapshot();
+    CHECK(storm.kind == ffg::SkyKind::Thunderstorm);
+    CHECK(storm.cloud_cover > 90.0);
+
+    _putenv_s("FFGR_FORCE_WMO_CODE", "0");  // clear summer night
+    auto clr = ffg::weather_snapshot();
+    CHECK(clr.kind == ffg::SkyKind::Clear);
+
+    // FFGR_FORCE_SEASONAL exercises the expired-cache climate fallback.
+    _putenv_s("FFGR_FORCE_WMO_CODE", "");
+    _putenv_s("FFGR_FORCE_SEASONAL", "1");
+    _putenv_s("FFGR_FORCE_MONTH", "7");
+    _putenv_s("FFGR_FORCE_HOUR", "14");
+    auto seas = ffg::weather_snapshot();
+    CHECK(!seas.valid);
+    CHECK(seas.kind == ffg::SkyKind::Rain);  // monsoon climate model
+    CHECK(ffg::weather_source_text() == "Forced QA climate model");
+
+    // Clear every override so later tests see the real clock.
+    _putenv_s("FFGR_FORCE_SEASONAL", "");
+    _putenv_s("FFGR_FORCE_MONTH", "");
+    _putenv_s("FFGR_FORCE_DAY", "");
+    _putenv_s("FFGR_FORCE_HOUR", "");
+}
+
 int main(int argc, char** argv) {
     std::string data_dir = argc > 1 ? argv[1] : "tests/data";
     test_util_json();
     test_weather_solar();
+    test_weather_qa_overrides();
     test_versions_urls();
     test_manifest(data_dir);
     test_backup();
