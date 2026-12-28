@@ -51,7 +51,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 
 $feedUrl = "https://github.com/$Repo/releases/latest/download/latest.json"
 $exe = Join-Path $root 'dist\FF Guest Reset.exe'
-$feedDir = Join-Path $root 'feed\v' + $Version
+$feedDir = Join-Path $root ('feed\v' + $Version)
 $artifact = Join-Path $feedDir "FF-Guest-Reset-$Version.exe"
 
 if (-not $SkipBuild) {

@@ -265,25 +265,26 @@ ffgr-update-v1
 
 ### Publishing a release
 
-**Recommended: GitHub Releases (free, HTTPS, no server).** Installed apps check
-`https://github.com/<owner>/<repo>/releases/latest/download/latest.json`; the feed
-URL is embedded into every build, so users install the EXE once and it updates itself
-from then on.
+**Recommended: GitHub Releases (free, HTTPS, no server).** The project repository is
+[Rabbi2004/FF-Guest-Reset](https://github.com/Rabbi2004/FF-Guest-Reset); builds embed
+`https://github.com/Rabbi2004/FF-Guest-Reset/releases/latest/download/latest.json`
+as the default update feed, so users install the EXE once and it updates itself from
+then on.
 
-1. Create a GitHub repository and install [GitHub CLI](https://cli.github.com)
-   (`gh auth login`) — or upload the files manually (the script prints the steps).
+1. Install [GitHub CLI](https://cli.github.com) and log in (`gh auth login`) — or
+   upload the files manually (the script prints the steps).
 2. Run:
 
    ```powershell
-   .\tools\publish_github.ps1 -Repo owner/FF-Guest-Reset -Version 1.1.0 `
+   .\tools\publish_github.ps1 -Repo Rabbi2004/FF-Guest-Reset -Version 1.0.1 `
      -Notes "What's new:\n- Android ID always stays unchanged"
    ```
 
    It builds with `-UpdateUrl`, creates the signed `feed\v<version>\latest.json` +
    `FF-Guest-Reset-<version>.exe` via `tools\make_release.py --github-repo`, and
    uploads both to a GitHub Release tagged `v<version>`.
-3. Later releases: run the same command with the new version. Users on the old build
-   see the update banner on next start.
+3. Later releases: bump `VERSION` (or pass `-Version`) and run the same command.
+   Users on the old build see the update banner on next start.
 
 **Any other HTTPS host** works too: pass `--base-url https://example.com/ffgr` to
 `make_release.py` and upload the `feed` folder there (and build with
@@ -350,7 +351,7 @@ cd C:\Users\User\FF_Guest_Reset
 .\build.ps1 -UnitTests       # also build + run the core unit tests (tests\test_core.exe tests\data)
 .\build.ps1 -Force           # rebuild every object / resource
 .\build.ps1 -Version 1.1.0   # build a specific version (e.g. a 1.1.0 update-test EXE)
-.\build.ps1 -UpdateUrl "https://github.com/owner/FF-Guest-Reset/releases/latest/download/latest.json"
+.\build.ps1 -UpdateUrl "https://github.com/Rabbi2004/FF-Guest-Reset/releases/latest/download/latest.json"
                              # embed the default update feed URL into the EXE
 ```
 

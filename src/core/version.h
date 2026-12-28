@@ -7,4 +7,4 @@
 #define FFGR_VERSION_MINOR 0
 #define FFGR_VERSION_PATCH 0
 #define FFGR_VERSION_BUILD 0
-#define FFGR_DEFAULT_UPDATE_URL ""
+#define FFGR_DEFAULT_UPDATE_URL "https://github.com/Rabbi2004/FF-Guest-Reset/releases/latest/download/latest.json"
