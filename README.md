@@ -43,9 +43,13 @@ a verified pre-reset backup system and signed online auto-updates.
   fallback when a file is absent).
 - **Settings** — backup folder (browse / open), update feed URL, update and reset
   behaviour; stored in `%APPDATA%\FFGuestReset\config.json`.
-- **Compact desktop UI** — custom borderless window (720×540, resizable, minimum
-  660×500), animated entrance, hover and press states, one-frame status header and
+- **Compact fixed-size desktop UI** — custom borderless window locked to one compact
+  size (660×500 logical, DPI-scaled; cannot be resized or maximised), continuous
+  ambient animations (drifting background glows, accent sweeps, breathing status
+  indicators, button sheen and hover/press feedback, staggered entrance) and a
   DPI-aware (Per-Monitor V2) graphite/amber theme.
+- **Voice confirmation** — when a guest reset completes, the Windows speech engine
+  says *“Guest reset done”* out loud.
 
 ---
 
@@ -189,9 +193,12 @@ Configuration file: `%APPDATA%\FFGuestReset\config.json`
 | `auto_check_updates` | `true` | Check for updates at startup. |
 | `auto_open_game` | `true` | Open the game and watch for the new guest ID. |
 | `rotate_gaid` | `false` | Optional: rotate the Google Advertising ID (GAID) on reset. The Android ID is never changed. Configs older than v4 are migrated with rotation forced off. |
-| `config_version` | `4` | Config format version (written on save). Older configs keep the new default window size once. |
+| `config_version` | `5` | Config format version (written on save). Older configs are migrated automatically; v5 dropped the saved window size because the window is now fixed. |
 | `dismissed_updates` | `[]` | Versions hidden with the banner's *Later* button. |
-| `window_width`, `window_height` | `720`, `540` | Restored window size (range 660–6000 × 500–4000). |
+
+> The window is locked to a single compact size (660×500 logical pixels, scaled by
+> the monitor DPI). `window_width` / `window_height` from older config files are
+> ignored.
 
 ---
 

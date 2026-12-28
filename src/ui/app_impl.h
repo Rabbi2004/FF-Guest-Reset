@@ -50,21 +50,22 @@ constexpr UINT WM_APP_EVENTS = WM_APP + 1;
 constexpr UINT_PTR kAnimTimer = 1;
 inline constexpr float kTitleH = 40.0f;
 inline constexpr float kFooterH = 38.0f;
-inline constexpr float kMinW = 660.0f;
-inline constexpr float kMinH = 500.0f;
+// The window is locked to this compact logical size (scaled by the monitor DPI).
+inline constexpr float kWinW = 660.0f;
+inline constexpr float kWinH = 500.0f;
 inline constexpr float kTitleBtnW = 36.0f;
 inline constexpr float kTitleBtnGap = 2.0f;
 inline constexpr float kTitleBtnRight = 6.0f;
 inline constexpr float kTitleBtnH = 28.0f;
 inline constexpr float kTitleBtnTop = 6.0f;
 
-// One of the three custom title-bar buttons (0 = minimise, 1 = maximise, 2 = close).
+// One of the two custom title-bar buttons (0 = minimise, 1 = close).
 inline Rect title_btn_rect(int slot, float W) {
-    float r = W - kTitleBtnRight - kTitleBtnW - (2 - slot) * (kTitleBtnW + kTitleBtnGap);
+    float r = W - kTitleBtnRight - kTitleBtnW - (1 - slot) * (kTitleBtnW + kTitleBtnGap);
     return Rect{r, kTitleBtnTop, r + kTitleBtnW, kTitleBtnTop + kTitleBtnH};
 }
 inline float title_btn_area_left(float W) {
-    return W - kTitleBtnRight - 3.0f * kTitleBtnW - 2.0f * kTitleBtnGap;
+    return W - kTitleBtnRight - 2.0f * kTitleBtnW - 1.0f * kTitleBtnGap;
 }
 
 // 0..1 intro animation progress (entrance fade/slide).
@@ -81,7 +82,6 @@ enum : int {
     ID_NONE = 0,
     ID_MODAL_BLOCK = -1,
     ID_TITLE_MIN = 1,
-    ID_TITLE_MAX,
     ID_TITLE_CLOSE,
     ID_REFRESH,
     ID_INJECT_FFMAX,
@@ -383,8 +383,8 @@ struct AppUi::Impl {
     Canvas canvas_;
     float dpi_ = 96.0f;
     float scale_ = 1.0f;
-    int px_w_ = 1120, px_h_ = 820;
-    float W_ = 1120.0f, H_ = 820.0f;
+    int px_w_ = 660, px_h_ = 500;
+    float W_ = 660.0f, H_ = 500.0f;
     bool timer_on_ = false;
     double last_frame_ = 0.0, now_ = 0.0;
     double born_ = 0.0;
@@ -401,6 +401,8 @@ struct AppUi::Impl {
 
     CardUi cards_[2];
     double guest_changed_[2] = {0.0, 0.0};
+    double reset_ok_at_[2] = {0.0, 0.0};  // last successful reset per card (success glow)
+    void* sp_voice_ = nullptr;            // lazily created ISpVoice for the completion voice
     DevUi dev_;
     std::shared_ptr<Device> device_;
     std::mutex dev_mu_;
@@ -540,6 +542,7 @@ struct AppUi::Impl {
     void url_insert(const std::string& t);
     void add_log(const std::string& level, const std::string& msg);
     void toast(int kind, const std::string& text);
+    void announce_reset_done();
     std::shared_ptr<Device> device_snapshot();
     bool is_update_dismissed(const std::string& ver) const;
     float banner_target() const;

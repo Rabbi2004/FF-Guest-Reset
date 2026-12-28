@@ -208,7 +208,7 @@ $defs = @('-std=c++20', '-Wall', '-Wextra', '-Wno-missing-field-initializers',
 $optCompile = if ($TestBuild) { @('-O1', '-g0') } else { @('-O2', '-DNDEBUG') }
 $optLink = if ($TestBuild) { @() } else { @('-s') }
 $libs = @('-lwinhttp', '-lbcrypt', '-lshlwapi', '-lshell32', '-lole32', '-luuid', '-ld2d1', '-ldwrite', '-ldwmapi',
-          '-lwindowscodecs', '-lgdi32', '-luser32', '-ladvapi32')
+          '-lwindowscodecs', '-lgdi32', '-luser32', '-ladvapi32', '-lsapi')
 
 $newestHeader = (Get-ChildItem (Join-Path $root 'src') -Recurse -Include *.h, *.hpp |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc

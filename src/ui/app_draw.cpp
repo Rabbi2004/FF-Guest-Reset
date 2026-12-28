@@ -31,35 +31,42 @@ void AppUi::Impl::draw_all() {
 
     const float x = kPadX;
     const float w = W_ - kPadX * 2.0f;
-    float y = kTitleH + bh + 10.0f;
-
-    // Workspace entrance: content below the title bar fades and rises in.
-    const float in_e = intro_ease(now_, born_, 0.02f, 0.38f);
-    const bool animating_in = in_e < 0.999f;
-    D2D1_MATRIX_3X2_F old_tf{};
-    if (animating_in && canvas_.rt()) {
-        canvas_.rt()->GetTransform(&old_tf);
-        D2D1_MATRIX_3X2_F tf = D2D1::Matrix3x2F::Translation(0.0f, (1.0f - in_e) * 8.0f) * old_tf;
-        canvas_.rt()->SetTransform(tf);
-        canvas_.push_layer(Rect{0.0f, kTitleH, W_, H_}, 0.0f, in_e);
-    }
-
-    y += draw_hero(x, y, w) + 8.0f;
+    const float y0 = kTitleH + bh + 10.0f;
+    const float hero_h = 28.0f;
     const float cards_h = 150.0f;
-    y += draw_cards(x, y, w, cards_h) + 8.0f;
     const float options_h = 46.0f;
-    draw_options(x, y, w, options_h);
-    y += options_h + 8.0f;
+    const float hero_y = y0;
+    const float cards_y = hero_y + hero_h + 8.0f;
+    const float options_y = cards_y + cards_h + 8.0f;
+    const float log_y = options_y + options_h + 8.0f;
     const float log_bottom = H_ - kFooterH - 8.0f;
-    const float log_h = std::max(84.0f, log_bottom - y);
-    draw_log(x, y, w, log_h);
+    const float log_h = std::max(84.0f, log_bottom - log_y);
 
-    if (animating_in && canvas_.rt()) {
+    // Staggered entrance: each section fades and slides up in turn.
+    auto enter = [this](const Rect& clip, float delay, float lift, auto&& fn) {
+        float e = intro_ease(now_, born_, delay, 0.36f);
+        if (e >= 0.999f || !canvas_.rt()) {
+            fn();
+            return;
+        }
+        D2D1_MATRIX_3X2_F old_tf{};
+        canvas_.rt()->GetTransform(&old_tf);
+        D2D1_MATRIX_3X2_F tf = D2D1::Matrix3x2F::Translation(0.0f, (1.0f - e) * lift) * old_tf;
+        canvas_.rt()->SetTransform(tf);
+        canvas_.push_layer(clip, 0.0f, e);
+        fn();
         canvas_.pop_layer();
         canvas_.rt()->SetTransform(old_tf);
-    }
-
-    draw_footer();
+    };
+    enter(Rect{0.0f, hero_y - 2.0f, W_, hero_y + hero_h + 14.0f}, 0.00f, 10.0f,
+          [&] { draw_hero(x, hero_y, w); });
+    enter(Rect{0.0f, cards_y - 2.0f, W_, cards_y + cards_h + 14.0f}, 0.07f, 12.0f,
+          [&] { draw_cards(x, cards_y, w, cards_h); });
+    enter(Rect{0.0f, options_y - 2.0f, W_, options_y + options_h + 14.0f}, 0.14f, 12.0f,
+          [&] { draw_options(x, options_y, w, options_h); });
+    enter(Rect{0.0f, log_y - 2.0f, W_, log_y + log_h + 12.0f}, 0.21f, 12.0f,
+          [&] { draw_log(x, log_y, w, log_h); });
+    enter(Rect{0.0f, H_ - kFooterH - 2.0f, W_, H_}, 0.12f, 8.0f, [&] { draw_footer(); });
 
     if (modal_ != Modal::None || modal_anim_ > 0.004f) {
         regions_.clear();
@@ -71,6 +78,21 @@ void AppUi::Impl::draw_all() {
 void AppUi::Impl::draw_background() {
     Rect full{0.0f, 0.0f, W_, H_};
     canvas_.fill_rrect_vgrad(full, 0.0f, rgba(0x111419), rgba(0x0B0D11));
+
+    // Slow drifting ambient glows keep the graphite backdrop alive.
+    const float t = static_cast<float>(now_);
+    const float gx = W_ * (0.26f + 0.17f * std::sin(t * 0.55f));
+    const float gy = H_ * (0.22f + 0.13f * std::cos(t * 0.43f));
+    const float gp = 0.5f + 0.5f * std::sin(t * 1.1f);
+    canvas_.fill_glow(gx, gy, 320.0f, 230.0f, rgba(col::kGold, 0.10f + 0.06f * gp), rgba(col::kGold, 0.0f));
+    const float bx = W_ * (0.78f + 0.15f * std::cos(t * 0.37f));
+    const float by = H_ * (0.74f + 0.14f * std::sin(t * 0.47f));
+    const float bp = 0.5f + 0.5f * std::cos(t * 0.85f + 1.0f);
+    canvas_.fill_glow(bx, by, 300.0f, 220.0f, rgba(col::kAccent, 0.075f + 0.045f * bp), rgba(col::kAccent, 0.0f));
+    const float rx = W_ * (0.55f + 0.30f * std::sin(t * 0.31f + 2.0f));
+    const float ry = H_ * (0.40f + 0.26f * std::cos(t * 0.39f + 0.5f));
+    const float rp = 0.5f + 0.5f * std::sin(t * 0.70f);
+    canvas_.fill_glow(rx, ry, 210.0f, 160.0f, rgba(col::kRed, 0.040f + 0.030f * rp), rgba(col::kRed, 0.0f));
 }
 
 // ============================================================================
@@ -83,8 +105,20 @@ void AppUi::Impl::draw_titlebar() {
 
     const float cy = kTitleH * 0.5f;
 
+    // Gold accent line under the title bar with a light that sweeps slowly across it.
+    {
+        const float t = static_cast<float>(now_);
+        const float sweep = static_cast<float>(std::fmod(t * 0.16, 1.0));
+        const float gx = -140.0f + (W_ + 280.0f) * ease_in_out(sweep);
+        canvas_.fill_glow(gx, kTitleH - 0.5f, 140.0f, 3.2f, rgba(col::kGold, 0.65f), rgba(col::kGold, 0.0f));
+    }
+
     // App mark: packaged logo when available, otherwise the flat bolt tile.
     Rect logo{12.0f, cy - 10.0f, 32.0f, cy + 10.0f};
+    {
+        const float lp = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 1.8f);
+        canvas_.fill_glow(logo.cx(), logo.cy(), 26.0f, 20.0f, rgba(col::kGold, 0.10f + 0.12f * lp), rgba(col::kGold, 0.0f));
+    }
     if (!canvas_.draw_png_resource(kResLogoApp, logo)) {
         Rect mark{12.0f, cy - 9.0f, 30.0f, cy + 9.0f};
         canvas_.fill_rrect(mark, 5.0f, rgba(col::kGold));
@@ -105,15 +139,17 @@ void AppUi::Impl::draw_titlebar() {
         const wchar_t* glyph;
         bool close;
     };
-    const TBtn btns[3] = {
+    const TBtn btns[2] = {
         {ID_TITLE_MIN, 0, L"\uE921", false},
-        {ID_TITLE_MAX, 1, IsZoomed(hwnd_) ? L"\uE923" : L"\uE922", false},
-        {ID_TITLE_CLOSE, 2, L"\uE8BB", true},
+        {ID_TITLE_CLOSE, 1, L"\uE8BB", true},
     };
     for (const auto& b : btns) {
         Rect rc = title_btn_rect(b.slot, W_);
         float hv = hover_val(b.id);
         float pv = press_val(b.id);
+        if (b.close && hv > 0.01f) {
+            canvas_.stroke_rrect(rc.inset(-1.5f), 7.5f, rgba(0xE5484D, 0.32f * hv), 3.0f);
+        }
         D2D1_COLOR_F bg = b.close ? rgba(0xE5484D, 0.96f * hv) : rgba(0xFFFFFF, 0.08f * hv);
         if (pv > 0.01f) bg = b.close ? rgba(0xC93B40, 0.98f) : rgba(0xFFFFFF, 0.13f * std::max(hv, 0.55f));
         canvas_.fill_rrect(rc, 6.0f, bg);
@@ -135,6 +171,13 @@ void AppUi::Impl::draw_banner(float h) {
     Rect base{0.0f, kTitleH, W_, kTitleH + kBannerH};
     canvas_.fill_rect(base, rgba(0x171A1F));
     canvas_.fill_rect(Rect{0.0f, kTitleH, 2.0f, kTitleH + kBannerH}, rgba(col::kGold, 0.95f * e));
+    {
+        // Warm light sweeping across the banner.
+        const float sw = static_cast<float>(std::fmod(now_ * 0.34, 1.0));
+        const float gx = -90.0f + (W_ + 180.0f) * sw;
+        canvas_.fill_glow(gx, kTitleH + kBannerH * 0.5f, 130.0f, kBannerH * 0.95f, rgba(col::kGold, 0.13f * e),
+                          rgba(col::kGold, 0.0f));
+    }
     canvas_.draw_line(0.0f, kTitleH + kBannerH - 0.5f, W_, kTitleH + kBannerH - 0.5f, rgba(col::kBorderSoft), 1.0f);
 
     float cy = kTitleH + kBannerH * 0.5f + slide;
@@ -143,6 +186,8 @@ void AppUi::Impl::draw_banner(float h) {
 
     // Left icon: the update logo (or app logo) when packaged, else a glyph.
     {
+        float ip = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.6f);
+        canvas_.fill_glow(22.0f, cy, 24.0f, 17.0f, rgba(col::kGold, (0.14f + 0.14f * ip) * e), rgba(col::kGold, 0.0f));
         Rect logo_rc{12.0f, cy - 10.0f, 32.0f, cy + 10.0f};
         if (!canvas_.draw_png_resource(kResLogoUpdate, logo_rc, 0.0f, e) &&
             !canvas_.draw_png_resource(kResLogoApp, logo_rc, 0.0f, e)) {
@@ -251,6 +296,9 @@ float AppUi::Impl::draw_hero(float x, float y, float w) {
         canvas_.fill_circle(dot_x, cy, 3.0f + 2.5f * pulse, rgba(col::kGold, 0.22f * (1.0f - pulse)));
         canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kGold));
     } else if (dev_.connected) {
+        // Breathing halo around the connected dot.
+        const float bp = static_cast<float>(std::fmod(now_ * 1.0, 1.0));
+        canvas_.stroke_circle(dot_x, cy, 3.0f + bp * 5.0f, rgba(col::kGreen, 0.55f * (1.0f - bp)), 1.3f);
         canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kGreen));
     } else {
         canvas_.fill_circle(dot_x, cy, 3.0f, rgba(col::kRed));
@@ -278,25 +326,30 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
     const float hv = (enabled && !spinner) ? hover_val(id) : 0.0f;
     const float pv = (enabled && !spinner) ? press_val(id) : 0.0f;
     Rect rc = rcIn.offset(0.0f, pv * 0.5f);
+    if (pv > 0.001f) rc = rc.inset(pv * 0.8f, pv * 0.4f);  // slight press-in scale
 
     bool filled = false, bordered = false;
     D2D1_COLOR_F c_bg{}, c_border{}, c_text{};
+    D2D1_COLOR_F glow_c = rgba(col::kGold);
     int weight = 600;
 
     switch (kind) {
         case BtnKind::PrimaryGold:
             filled = true;
             c_bg = rgba(col::kGold);
+            glow_c = c_bg;
             c_text = rgba(0x1B1303);
             break;
         case BtnKind::PrimaryRed:
             filled = true;
             c_bg = rgba(col::kRed);
+            glow_c = c_bg;
             c_text = rgba(0xFFFFFF);
             break;
         case BtnKind::PrimaryBlue:
             filled = true;
             c_bg = rgba(0x3F7FE0);
+            glow_c = c_bg;
             c_text = rgba(0xFFFFFF);
             break;
         case BtnKind::Secondary:
@@ -305,12 +358,14 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
             c_border = mix(rgba(col::kBorder), rgba(col::kBorderHi), hv);
             c_text = mix(rgba(col::kTextSoft), rgba(col::kText), hv);
             break;
-        case BtnKind::SecondaryGold:
+        case BtnKind::SecondaryGold: {
             bordered = true;
-            c_bg = rgba(col::kGold, 0.10f + 0.08f * hv);
-            c_border = rgba(col::kGold, 0.34f + 0.26f * hv);
+            const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.4f);
+            c_bg = rgba(col::kGold, 0.10f + 0.05f * pulse + 0.08f * hv);
+            c_border = rgba(col::kGold, 0.36f + 0.24f * pulse + 0.22f * hv);
             c_text = rgba(col::kGoldHi);
             break;
+        }
         case BtnKind::Ghost:
             c_bg = rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f));
             c_text = mix(rgba(col::kMuted), rgba(col::kText), hv);
@@ -329,11 +384,32 @@ bool AppUi::Impl::draw_button(int id, const Rect& rcIn, const std::string& label
         c_text = rgba(0x5A6372);
     }
 
+    // Pulsing halo for the "update available" buttons.
+    if (live && kind == BtnKind::SecondaryGold) {
+        const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.4f);
+        canvas_.stroke_rrect(rc.inset(-2.0f), radius + 2.0f,
+                             rgba(col::kGold, (0.14f + 0.14f * pulse) * (0.55f + 0.45f * hv)), 3.0f);
+    }
+
     if (filled) {
         D2D1_COLOR_F bgc = c_bg;
         bgc = mix(bgc, rgba(0xFFFFFF), 0.10f * hv);
         if (pv > 0.01f) bgc = mix(bgc, rgba(0x000000), 0.08f * pv);
+        // Main action buttons breathe with a soft glow; hover/press brightens it.
+        float halo = 0.0f;
+        if (!spinner) {
+            const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 2.6f);
+            halo = 0.10f + 0.14f * pulse + 0.18f * std::max(hv, pv);
+            canvas_.stroke_rrect(rc.inset(-2.5f), radius + 2.5f, fade(glow_c, halo), 4.0f);
+        }
         canvas_.fill_rrect(rc, radius, bgc);
+        // Sheen band sweeping across the button, clipped to its rounded shape.
+        canvas_.push_layer(rc, radius, 1.0f);
+        const float ph = static_cast<float>(std::fmod(now_ * 0.42, 1.0));
+        const float band_x = rc.l - 24.0f + (rc.w() + 48.0f) * ph;
+        canvas_.fill_glow(band_x, rc.cy(), 16.0f + rc.h() * 0.25f, rc.h() * 0.95f, rgba(0xFFFFFF, 0.30f + 0.10f * hv),
+                          rgba(0xFFFFFF, 0.0f));
+        canvas_.pop_layer();
     } else {
         canvas_.fill_rrect(rc, radius, c_bg);
         if (bordered) canvas_.stroke_rrect(rc, radius, c_border, 1.0f);
@@ -372,6 +448,12 @@ void AppUi::Impl::draw_toggle(int id, float x, float cy, bool on, uint32_t accen
     track = mix(track, rgba(0xFFFFFF), 0.08f * hv);
     canvas_.fill_rrect(tr, h * 0.5f, track);
     canvas_.stroke_rrect(tr, h * 0.5f, rgba(0xFFFFFF, 0.08f + 0.06f * hv), 1.0f);
+
+    // Soft pulsing glow around the knob when the switch is on.
+    if (t > 0.01f) {
+        const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now_) * 3.0f);
+        canvas_.fill_glow(kx, cy, 13.0f, 11.0f, rgba(accent, (0.22f + 0.12f * pulse) * t), rgba(accent, 0.0f));
+    }
 
     canvas_.fill_circle(kx, cy + 0.8f, 8.3f, rgba(0x000000, 0.30f));
     canvas_.fill_circle(kx, cy, 8.3f, rgba(0xF4F6F9));

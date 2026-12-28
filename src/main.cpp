@@ -71,13 +71,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nShowCmd) {
     HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool com_ok = SUCCEEDED(com_hr);
 
-    ui::AppUi app;
     int rc = 1;
-    if (!app.create(hInstance, nShowCmd, updated_from, skip_update_check)) {
-        ffg::message_box(nullptr, L"FF Guest Reset could not create its main window.", L"FF Guest Reset",
-                         MB_OK | MB_ICONERROR);
-    } else {
-        rc = app.run();
+    {
+        // Scoped so the UI (and any COM objects it holds, like the voice) is
+        // released before COM is uninitialised.
+        ui::AppUi app;
+        if (!app.create(hInstance, nShowCmd, updated_from, skip_update_check)) {
+            ffg::message_box(nullptr, L"FF Guest Reset could not create its main window.", L"FF Guest Reset",
+                             MB_OK | MB_ICONERROR);
+        } else {
+            rc = app.run();
+        }
     }
     if (com_ok) CoUninitialize();
     return rc;

@@ -49,13 +49,28 @@ void AppUi::Impl::draw_card(int idx, const Rect& rc) {
     // The whole card highlights on hover; the button is registered later and wins hit-testing.
     regions_.push_back({hover_id, rc});
     const float hv = (modal_ == Modal::None) ? hover_val(hover_id) : 0.0f;
-    Rect body = rc.offset(0.0f, -hv * 0.5f);
+    Rect body = rc.offset(0.0f, -hv * 1.5f);  // lifts slightly on hover
 
-    // Flat panel with a 1px border that brightens on hover.
+    // Success flash shortly after a completed reset on this card.
+    const float ok_age = reset_ok_at_[idx] > 0.0 ? static_cast<float>(now_ - reset_ok_at_[idx]) : 99.0f;
+    const float ok_flash = ok_age < 1.25f ? clampf(1.0f - ok_age / 1.25f, 0.0f, 1.0f) : 0.0f;
+    const float busy_pulse = busy ? (0.5f + 0.5f * std::sin(static_cast<float>(now_) * 5.0f)) : 0.0f;
+
+    // Soft drop shadow that deepens on hover, plus an accent halo when active.
+    canvas_.fill_rrect(body.offset(0.0f, 3.0f + hv * 2.0f), 10.0f, rgba(0x000000, 0.22f + 0.12f * hv));
+    if (hv > 0.01f || busy) {
+        canvas_.fill_glow(body.cx(), body.cy(), body.w() * 0.62f, body.h() * 0.68f,
+                          rgba(accent, 0.07f * hv + 0.06f * busy_pulse), rgba(accent, 0.0f));
+    }
+
+    // Flat panel with a 1px border that brightens on hover and pulses while busy.
     canvas_.fill_rrect(body, 10.0f, mix(rgba(col::kCardTop), rgba(0x1C2129), hv));
-    D2D1_COLOR_F border = mix(mix(rgba(col::kBorder), rgba(col::kBorderHi), hv), rgba(accent, 0.55f),
-                              busy ? 0.55f : 0.0f);
+    if (ok_flash > 0.001f) canvas_.fill_rrect(body, 10.0f, rgba(col::kGreen, 0.10f * ok_flash));
+    D2D1_COLOR_F border = mix(mix(rgba(col::kBorder), rgba(col::kBorderHi), hv), rgba(accent, 0.50f + 0.40f * busy_pulse),
+                              busy ? 1.0f : 0.0f);
+    if (ok_flash > 0.001f) border = mix(border, rgba(col::kGreenHi, 0.90f), ok_flash * 0.85f);
     canvas_.stroke_rrect(body, 10.0f, border, 1.0f);
+    if (busy) canvas_.stroke_rrect(body.inset(-2.0f), 12.0f, rgba(accent, 0.18f + 0.22f * busy_pulse), 2.0f);
 
     const float left = body.l + 14.0f;
     const float right = body.r - 14.0f;
@@ -63,15 +78,21 @@ void AppUi::Impl::draw_card(int idx, const Rect& rc) {
 
     // ---- Header: game tile, name, package and status.
     Rect tile{left, top, left + 32.0f, top + 32.0f};
-    if (!canvas_.draw_png_resource(is_max ? kResLogoFFMax : kResLogoFF, tile, 8.0f)) {
+    const float ts = 1.0f + hv * 0.10f + busy_pulse * 0.04f;
+    Rect tile_draw{tile.cx() - 16.0f * ts, tile.cy() - 16.0f * ts, tile.cx() + 16.0f * ts, tile.cy() + 16.0f * ts};
+    if (hv > 0.01f || busy) {
+        canvas_.fill_glow(tile.cx(), tile.cy(), 24.0f, 22.0f, rgba(accent, 0.10f * hv + 0.10f * busy_pulse),
+                          rgba(accent, 0.0f));
+    }
+    if (!canvas_.draw_png_resource(is_max ? kResLogoFFMax : kResLogoFF, tile_draw, 8.0f)) {
         if (is_max) {
-            canvas_.fill_rrect(tile, 8.0f, rgba(col::kGold));
-            canvas_.stroke_rrect(tile, 8.0f, rgba(0xFFFFFF, 0.16f), 1.0f);
-            text_c(canvas_, "MAX", tile.cx(), tile.cy(), 10.0f, 800, "Segoe UI", rgba(0x1B1303));
+            canvas_.fill_rrect(tile_draw, 8.0f, rgba(col::kGold));
+            canvas_.stroke_rrect(tile_draw, 8.0f, rgba(0xFFFFFF, 0.16f), 1.0f);
+            text_c(canvas_, "MAX", tile_draw.cx(), tile_draw.cy(), 10.0f, 800, "Segoe UI", rgba(0x1B1303));
         } else {
-            canvas_.fill_rrect(tile, 8.0f, rgba(col::kRed));
-            canvas_.stroke_rrect(tile, 8.0f, rgba(0xFFFFFF, 0.16f), 1.0f);
-            text_c(canvas_, "FF", tile.cx(), tile.cy(), 13.0f, 800, "Segoe UI", rgba(0xFFFFFF));
+            canvas_.fill_rrect(tile_draw, 8.0f, rgba(col::kRed));
+            canvas_.stroke_rrect(tile_draw, 8.0f, rgba(0xFFFFFF, 0.16f), 1.0f);
+            text_c(canvas_, "FF", tile_draw.cx(), tile_draw.cy(), 13.0f, 800, "Segoe UI", rgba(0xFFFFFF));
         }
     }
 
@@ -113,6 +134,10 @@ void AppUi::Impl::draw_card(int idx, const Rect& rc) {
     Rect gp{left, top + 40.0f, right, btn.t - 8.0f};
     canvas_.fill_rrect(gp, 8.0f, rgba(0x0F1216, 0.9f));
     canvas_.stroke_rrect(gp, 8.0f, rgba(col::kBorderSoft), 1.0f);
+    if (ok_flash > 0.001f) {
+        canvas_.fill_rrect(gp, 8.0f, rgba(col::kGreen, 0.10f * ok_flash));
+        canvas_.stroke_rrect(gp, 8.0f, rgba(col::kGreenHi, 0.70f * ok_flash), 1.2f);
+    }
 
     const float gcy = gp.cy();
     const float gx = gp.l + 11.0f;
@@ -189,6 +214,14 @@ void AppUi::Impl::draw_card(int idx, const Rect& rc) {
             float sx = bar.l + (fx - bar.l) * sh;
             canvas_.fill_glow(sx, bar.cy(), 16.0f, 3.5f, rgba(0xFFFFFF, 0.34f), rgba(0xFFFFFF, 0.0f));
         }
+    }
+
+    // Green ring expanding away from the card when the reset succeeds.
+    if (ok_flash > 0.001f) {
+        const float p = clampf(ok_age / 1.25f, 0.0f, 1.0f);
+        const float ep = ease_out_cubic(p);
+        Rect ring = body.inset(-1.0f - ep * 5.0f);
+        canvas_.stroke_rrect(ring, 11.0f + ep * 4.0f, rgba(col::kGreenHi, 0.80f * (1.0f - ep)), 2.0f);
     }
 }
 

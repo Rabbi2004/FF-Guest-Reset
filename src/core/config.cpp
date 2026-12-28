@@ -60,14 +60,7 @@ AppConfig AppConfig::load() {
             if (v.is_string() && !v.as_string().empty()) c.dismissed_updates.push_back(v.as_string());
         }
     }
-    // Window size is only restored from configs written by the compact UI
-    // (config_version >= 3); older saved sizes belonged to larger layouts.
-    if (cfg_version >= 3) {
-        int w = static_cast<int>(j->get_int("window_width", c.window_width));
-        int h = static_cast<int>(j->get_int("window_height", c.window_height));
-        if (w >= 660 && w <= 6000) c.window_width = w;
-        if (h >= 500 && h <= 4000) c.window_height = h;
-    }
+    // v5 dropped the saved window size: the window is locked to one compact size.
     return c;
 }
 
@@ -78,7 +71,7 @@ bool AppConfig::save(std::string* error) const {
         return false;
     }
     Json j = Json::object();
-    j.set("config_version", 4);
+    j.set("config_version", 5);
     j.set("backup_dir", backup_dir);
     j.set("update_url", update_url);
     j.set("auto_check_updates", auto_check_updates);
@@ -89,8 +82,6 @@ bool AppConfig::save(std::string* error) const {
     Json arr = Json::array();
     for (const auto& s : dismissed_updates) arr.push(std::string(s));
     j.set("dismissed_updates", arr);
-    j.set("window_width", static_cast<int64_t>(window_width));
-    j.set("window_height", static_cast<int64_t>(window_height));
     if (!write_file_atomic(config_file(), j.dump(2) + "\n")) {
         if (error) *error = "Cannot write settings file: " + path_utf8(config_file());
         return false;

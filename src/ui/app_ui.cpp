@@ -79,16 +79,13 @@ bool AppUi::Impl::create(HINSTANCE inst, int show_cmd, std::wstring updated_from
     int work_w = work.right - work.left;
     int work_h = work.bottom - work.top;
 
-    int cw = static_cast<int>(std::lround(cfg_.window_width * scale_));
-    int ch = static_cast<int>(std::lround(cfg_.window_height * scale_));
-    int min_cw = static_cast<int>(std::lround(kMinW * scale_));
-    int min_ch = static_cast<int>(std::lround(kMinH * scale_));
-    cw = std::min(std::max(cw, std::min(min_cw, work_w)), work_w);
-    ch = std::min(std::max(ch, std::min(min_ch, work_h)), work_h);
+    // Fixed compact size: the window cannot be resized or maximised.
+    int cw = static_cast<int>(std::lround(kWinW * scale_));
+    int ch = static_cast<int>(std::lround(kWinH * scale_));
     int px = work.left + (work_w - cw) / 2;
     int py = work.top + (work_h - ch) / 3;
 
-    DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+    DWORD style = WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     HWND hwnd = CreateWindowExW(0, kWindowClass, L"FF Guest Reset", style, px, py, cw, ch, nullptr, nullptr, inst_, this);
     if (!hwnd) return false;
 
@@ -173,64 +170,52 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCACTIVATE:
             return TRUE;  // Avoid the default frame being painted.
 
-        case WM_GETMINMAXINFO: {
-            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-            MONITORINFO mi{};
-            mi.cbSize = sizeof(mi);
-            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            int mw = 0, mh = 0;
-            if (GetMonitorInfoW(mon, &mi)) {
-                mw = mi.rcWork.right - mi.rcWork.left;
-                mh = mi.rcWork.bottom - mi.rcWork.top;
-                mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
-                mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-                mmi->ptMaxSize.x = mw;
-                mmi->ptMaxSize.y = mh;
-            }
-            int min_w = static_cast<int>(std::lround(kMinW * scale_));
-            int min_h = static_cast<int>(std::lround(kMinH * scale_));
-            if (mw > 0) {
-                min_w = std::min(min_w, mw);
-                min_h = std::min(min_h, mh);
-            }
-            mmi->ptMinTrackSize.x = min_w;
-            mmi->ptMinTrackSize.y = min_h;
-            return 0;
-        }
-
         case WM_NCHITTEST: {
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             float sx = pt.x / scale_;
             float sy = pt.y / scale_;
-            if (!IsZoomed(hwnd)) {
-                const float b = 6.0f;
-                bool left = sx < b;
-                bool right = sx >= W_ - b;
-                bool top = sy < b;
-                bool bottom = sy >= H_ - b;
-                if (top && left) return HTTOPLEFT;
-                if (top && right) return HTTOPRIGHT;
-                if (bottom && left) return HTBOTTOMLEFT;
-                if (bottom && right) return HTBOTTOMRIGHT;
-                if (left) return HTLEFT;
-                if (right) return HTRIGHT;
-                if (top) return HTTOP;
-                if (bottom) return HTBOTTOM;
-            }
+            // Fixed-size window: no resize borders, the title bar drags the window.
             if (sy < kTitleH && sy >= 0.0f) {
-                // Leave the three window buttons clickable, everything else drags the window.
+                // Leave the window buttons clickable, everything else drags the window.
                 if (sx >= title_btn_area_left(W_) && sx < W_) return HTCLIENT;
                 return HTCAPTION;
             }
             return HTCLIENT;
         }
 
+        case WM_NCLBUTTONDBLCLK:
+            // Double-clicking the title bar must not maximise the fixed-size window.
+            return 0;
+
+        case WM_WINDOWPOSCHANGING: {
+            // Locked size: any attempt to resize (including programmatic ones)
+            // is forced back to the fixed logical size for the current DPI.
+            auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
+            if (pos && !(pos->flags & SWP_NOSIZE)) {
+                const int lw = static_cast<int>(std::lround(kWinW * scale_));
+                const int lh = static_cast<int>(std::lround(kWinH * scale_));
+                pos->cx = lw;
+                pos->cy = lh;
+            }
+            break;
+        }
+
+        case WM_SYSCOMMAND:
+            // Block maximise / restore-size commands.
+            if ((wp & 0xFFF0) == SC_MAXIMIZE) return 0;
+            break;
+
         case WM_NCRBUTTONUP:
             // Swallow the system menu on the caption; not needed for this custom chrome.
             return 0;
 
         case WM_SIZE: {
+            if (wp == SIZE_MAXIMIZED) {
+                // The fixed-size window must never enter the maximised state.
+                ShowWindow(hwnd, SW_RESTORE);
+                return 0;
+            }
             int nw = LOWORD(lp);
             int nh = HIWORD(lp);
             if (wp != SIZE_MINIMIZED && nw > 0 && nh > 0) {
@@ -252,8 +237,10 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             canvas_.set_dpi(dpi_);
             const RECT* rec = reinterpret_cast<const RECT*>(lp);
             if (rec) {
-                SetWindowPos(hwnd, nullptr, rec->left, rec->top, rec->right - rec->left, rec->bottom - rec->top,
-                             SWP_NOZORDER | SWP_NOACTIVATE);
+                // Keep the locked logical size on the new monitor's DPI.
+                int nw = static_cast<int>(std::lround(kWinW * scale_));
+                int nh = static_cast<int>(std::lround(kWinH * scale_));
+                SetWindowPos(hwnd, nullptr, rec->left, rec->top, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             kick();
             return 0;
@@ -614,6 +601,16 @@ void AppUi::Impl::update_timer() {
 
     if (dev_.connecting || busy_idx_ >= 0 || upd_state_ == UpdState::Checking) busy = true;
 
+    // Short success bursts after a reset and when a new guest ID appears.
+    for (int i = 0; i < 2; ++i) {
+        if (reset_ok_at_[i] > 0.0 && now_ - reset_ok_at_[i] < 1.30) busy = true;
+        if (guest_changed_[i] > 0.0 && now_ - guest_changed_[i] < 0.80) busy = true;
+    }
+
+    // Ambient motion (drifting background glows, accent sweep, breathing status
+    // dot) animates continuously whenever the window is visible on screen.
+    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) busy = true;
+
     if (busy) {
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (timer_on_) {
@@ -673,10 +670,6 @@ void AppUi::Impl::on_close() {
             kick();
             return;
         }
-    }
-    if (!IsZoomed(hwnd_) && !IsIconic(hwnd_) && W_ >= kMinW && H_ >= kMinH) {
-        cfg_.window_width = static_cast<int>(std::lround(W_));
-        cfg_.window_height = static_cast<int>(std::lround(H_));
     }
     std::string err;
     if (!cfg_.save(&err)) {

@@ -1,6 +1,9 @@
 // AppUi core logic: background workers, event handling and user actions.
 #include "ui/app_impl.h"
 
+#include <objbase.h>
+#include <sapi.h>
+
 #include <cstdio>
 
 #include "core/version.h"
@@ -195,6 +198,10 @@ void do_download_worker(std::shared_ptr<EventBus> bus, UpdateInfo info, std::sha
 AppUi::Impl::Impl() = default;
 
 AppUi::Impl::~Impl() {
+    if (sp_voice_) {
+        static_cast<ISpVoice*>(sp_voice_)->Release();
+        sp_voice_ = nullptr;
+    }
     if (bus_) bus_->hwnd.store(nullptr);
     if (watch_cancel_) watch_cancel_->store(true);
     if (net_cancel_) net_cancel_->store(true);
@@ -522,6 +529,8 @@ void AppUi::Impl::on_reset_done(const Ev& e) {
             msg += e.backup_files > 0 ? std::to_string(e.backup_files) + " files, " + format_bytes(e.backup_bytes) : format_bytes(e.backup_bytes);
             msg += ")";
             toast(1, msg);
+            if (e.idx >= 0 && e.idx < 2) reset_ok_at_[e.idx] = mono_now();
+            announce_reset_done();
         }
         if (cfg_.auto_open_game) start_watch(e.idx, e.old_uid);
     } else if (e.fail_kind == 1) {
@@ -532,13 +541,33 @@ void AppUi::Impl::on_reset_done(const Ev& e) {
     kick();
 }
 
+void AppUi::Impl::announce_reset_done() {
+    // Short spoken confirmation through the Windows speech engine (SAPI).
+    // Created lazily on first success; any failure stays silent so missing
+    // audio devices or voices never interfere with the reset flow.
+    ISpVoice* voice = static_cast<ISpVoice*>(sp_voice_);
+    if (!voice) {
+        HRESULT hr = CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_INPROC_SERVER, IID_ISpVoice,
+                                      reinterpret_cast<void**>(&voice));
+        if (FAILED(hr) || !voice) {
+            sp_voice_ = nullptr;
+            write_update_log("UI: voice feedback unavailable (no SAPI voice engine)");
+            return;
+        }
+        sp_voice_ = voice;
+    }
+    voice->Speak(L"Guest reset done", SPF_ASYNC | SPF_IS_NOT_XML | SPF_PURGEBEFORESPEAK, nullptr);
+}
+
 void AppUi::Impl::on_watch_done(const Ev& e) {
     if (e.watch_gen != watch_gen_) return;
     watch_active_ = false;
-    const AppDef& app = installed_apps()[e.idx == 1 ? 1 : 0];
+    const int widx = e.idx == 1 ? 1 : 0;
+    const AppDef& app = installed_apps()[widx];
     switch (e.watch_status) {
         case 0:
-            cards_[e.idx == 1 ? 1 : 0].guest = e.guest;
+            cards_[widx].guest = e.guest;
+            guest_changed_[widx] = mono_now();
             add_log("ok", app.name + ": new guest ID created → " + e.guest.uid);
             toast(1, app.name + " guest ID: " + e.guest.uid);
             break;
@@ -880,7 +909,6 @@ void AppUi::Impl::on_click(int id) {
     switch (id) {
         // ---- title bar
         case ID_TITLE_MIN: ShowWindow(hwnd_, SW_MINIMIZE); return;
-        case ID_TITLE_MAX: ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE); return;
         case ID_TITLE_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
 
         // ---- main controls

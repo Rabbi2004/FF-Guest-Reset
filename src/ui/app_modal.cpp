@@ -24,8 +24,7 @@ void AppUi::Impl::draw_modal() {
     // Backdrop swallows clicks, except the title-bar buttons which stay live.
     regions_.push_back({ID_MODAL_BACKDROP, Rect{0.0f, kTitleH, W_, H_}});
     regions_.push_back({ID_TITLE_MIN, title_btn_rect(0, W_)});
-    regions_.push_back({ID_TITLE_MAX, title_btn_rect(1, W_)});
-    regions_.push_back({ID_TITLE_CLOSE, title_btn_rect(2, W_)});
+    regions_.push_back({ID_TITLE_CLOSE, title_btn_rect(1, W_)});
 
     float pw = 480.0f, ph = 384.0f;
     if (modal_ == Modal::Settings) {
@@ -406,6 +405,15 @@ void AppUi::Impl::draw_modal_updates(const Rect& p) {
         }
         case UpdState::Available:
         case UpdState::Downloading: {
+            {
+                // Expanding pulse rings behind the icon while an update is ready.
+                float t = static_cast<float>(now_);
+                for (int k = 0; k < 2; ++k) {
+                    float rp = static_cast<float>(std::fmod(t * 0.9 + k * 0.5, 1.0));
+                    canvas_.stroke_circle(p.l + 42.0f, y2 + 16.0f, 17.0f + rp * 9.0f,
+                                          rgba(col::kGold, 0.40f * (1.0f - rp)), 1.5f);
+                }
+            }
             state_icon(p.l + 42.0f, y2 + 16.0f, 17.0f, col::kGold, L"\uE896");
             if (st == UpdState::Available) {
                 text_v(canvas_, "Version " + upd_info_.version + " is ready to install", p.l + 68.0f, y2 + 7.0f,

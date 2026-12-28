@@ -21,8 +21,6 @@ struct AppConfig {
     bool auto_open_game = true;                  // launch game after reset + watch
     bool rotate_gaid = false;                    // opt-in: rotate Google Advertising ID (Android ID is never changed)
     std::vector<std::string> dismissed_updates;  // versions whose banner was dismissed
-    int window_width = 720;
-    int window_height = 540;
 
     static AppConfig defaults();
     static AppConfig load();

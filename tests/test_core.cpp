@@ -319,18 +319,20 @@ static void test_config() {
     CHECK(write_file_text(config_file(), R"({"config_version":4,"rotate_gaid":true})"));
     CHECK(AppConfig::load().rotate_gaid);
 
-    // Saving writes v4 and keeps rotate_ids false for older builds.
+    // v5 configs (and the saved output) no longer carry a window size.
+    CHECK(write_file_text(config_file(),
+                          R"({"config_version":5,"rotate_gaid":false,"window_width":960,"window_height":700})"));
+    CHECK(!AppConfig::load().rotate_gaid);
+    // Saving writes v5 and keeps rotate_ids false for older builds.
     AppConfig saved = AppConfig::defaults();
-    saved.window_width = 900;
-    saved.window_height = 640;
     CHECK(saved.save());
     AppConfig loaded = AppConfig::load();
     CHECK(!loaded.rotate_gaid);
-    CHECK_EQ(loaded.window_width, 900);
-    CHECK_EQ(loaded.window_height, 640);
     auto text = read_file_text(config_file());
-    CHECK(text && text->find("\"config_version\": 4") != std::string::npos);
+    CHECK(text && text->find("\"config_version\": 5") != std::string::npos);
     CHECK(text && text->find("\"rotate_ids\": false") != std::string::npos);
+    CHECK(text && text->find("window_width") == std::string::npos);
+    CHECK(text && text->find("window_height") == std::string::npos);
 
 #ifdef _WIN32
     _putenv_s("FFGR_CONFIG_DIR", "");
