@@ -291,15 +291,25 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
                10.1f, 400, "Segoe UI", rgba(col::kMuted));
         text_v(canvas_, "SAVED GUEST IDS", ix + 1.0f, y + 46.0f, iw, 8.8f, 700, "Segoe UI", rgba(col::kMuted));
 
-        // ---- Saved guest list (scrollable).
-        Rect lrc{ix, y + 56.0f, ir, y + 186.0f};
+        // ---- Saved guest list (scrollable), with a caption row that lines up with
+        // the fixed columns inside every row: UID, nickname, saved-on date, game.
+        Rect lrc{ix, y + 66.0f, ir, y + 190.0f};
         old_list_rc_ = lrc;
-        canvas_.fill_rrect(lrc, 8.0f, rgba(0x12161B));
-        canvas_.stroke_rrect(lrc, 8.0f, rgba(col::kBorderSoft), 1.0f);
         const float pad = 4.0f, row_h = 28.0f, step = 30.0f;
         const float view_h = lrc.h() - pad * 2.0f;
         const int n = static_cast<int>(old_list_.size());
         old_list_max_scroll_ = std::max(0.0f, static_cast<float>(n) * step - view_h);
+        const float cap_ux = lrc.l + pad + 21.0f;
+        const float cap_nx = cap_ux + 78.0f;
+        const float cap_ax = lrc.r - pad - (old_list_max_scroll_ > 0.0f ? 8.0f : 1.0f) - 8.0f - 104.0f;
+        const float cap_dx = cap_ax - 6.0f - 66.0f;
+        text_v(canvas_, "UID", cap_ux, y + 56.0f, 70.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim));
+        text_v(canvas_, "NICKNAME", cap_nx, y + 56.0f, std::max(20.0f, cap_dx - 10.0f - cap_nx), 8.2f, 600, "Segoe UI",
+               rgba(col::kDim));
+        text_v(canvas_, "SAVED ON", cap_dx, y + 56.0f, 66.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim), Align::Right);
+        text_v(canvas_, "GAME", cap_ax, y + 56.0f, 104.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim), Align::Right);
+        canvas_.fill_rrect(lrc, 8.0f, rgba(0x12161B));
+        canvas_.stroke_rrect(lrc, 8.0f, rgba(col::kBorderSoft), 1.0f);
         old_list_scroll_ = clampf(old_list_scroll_, 0.0f, old_list_max_scroll_);
         if (n == 0) {
             canvas_.draw_glyph(L"\uE77B", Rect{lrc.cx() - 10.0f, lrc.t + 24.0f, lrc.cx() + 10.0f, lrc.t + 44.0f},
@@ -332,9 +342,18 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
                 const float app_x = rr.r - 8.0f - 104.0f;
                 const float date_x = app_x - 6.0f - 66.0f;
                 const float ux = rr.l + 21.0f;
-                const float uw = std::max(20.0f, date_x - 6.0f - ux);
-                text_v(canvas_, b.guest_uid, ux, rr.cy(), uw, 11.2f, 600, "Consolas",
+                text_v(canvas_, b.guest_uid, ux, rr.cy(), 70.0f, 11.2f, 600, "Consolas",
                        sel ? rgba(col::kText) : rgba(col::kTextSoft));
+                // The nickname the farm recorded for this exact UID; a dash means the
+                // backup predates naming - nothing is ever guessed or invented.
+                const float nx = ux + 78.0f;
+                const float nw = std::max(20.0f, date_x - 10.0f - nx);
+                const auto nit = old_nick_.find(b.guest_uid);
+                std::string nick = nit == old_nick_.end() ? std::string() : nit->second;
+                if (!nick.empty() && canvas_.measure_text_width(nick, mk(10.2f, 600, "Segoe UI")) > nw)
+                    nick = ellipsize_end(nick, 18);
+                text_v(canvas_, nick.empty() ? "\xE2\x80\x94" : nick, nx, rr.cy(), nw, 10.2f, 600, "Segoe UI",
+                       nick.empty() ? rgba(col::kDim) : (sel ? rgba(col::kGoldHi) : rgba(col::kTextSoft)));
                 std::string dt = b.created_at.size() >= 10 ? b.created_at.substr(0, 10) : b.created_at;
                 text_v(canvas_, dt, date_x, rr.cy(), 66.0f, 8.8f, 400, "Consolas", rgba(col::kDim), Align::Right);
                 std::string appn = b.app_name.empty() ? b.package : b.app_name;
@@ -361,8 +380,8 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
         const float uid_w = 150.0f;
         Rect uid_rc{ix, y + 208.0f, ix + uid_w, y + 240.0f};
         Rect pass_rc{uid_rc.r + 10.0f, y + 208.0f, ir, y + 240.0f};
-        text_v(canvas_, "Guest UID", ix + 1.0f, y + 198.0f, uid_w, 10.4f, 600, "Segoe UI", rgba(col::kTextSoft));
-        text_v(canvas_, "Guest password", pass_rc.l + 1.0f, y + 198.0f, pass_rc.w(), 10.4f, 600, "Segoe UI",
+        text_v(canvas_, "Guest UID", ix + 1.0f, y + 196.0f, uid_w, 10.4f, 600, "Segoe UI", rgba(col::kTextSoft));
+        text_v(canvas_, "Guest password", pass_rc.l + 1.0f, y + 196.0f, pass_rc.w(), 10.4f, 600, "Segoe UI",
                rgba(col::kTextSoft));
         draw_input_field(ID_SETTINGS_OLD_UID, uid_rc, old_uid_, "10-digit guest ID", 2, 12.0f, "Consolas");
         draw_input_field(ID_SETTINGS_OLD_PASS, pass_rc, old_pass_, "Password from the backup (optional)", 3, 10.6f,

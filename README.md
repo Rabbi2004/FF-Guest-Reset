@@ -213,6 +213,12 @@ name it belongs to, so ID and configuration can always be matched.
   welcome dialog is still open — that dialog sits in the middle, so the name badge in the
   top-left corner is readable, whereas the Newbie Corner and Awesome Rewards popups that
   follow it cover the badge within a second or two.
+- **Settings → Old Guest ID** lists every saved UID together with the nickname recorded
+  for that exact UID in `guest_ids.csv` (captions UID / NICKNAME / SAVED ON / GAME keep the
+  columns aligned). Backups that predate naming show a dash instead of a guessed name. No
+  account level is displayed on purpose: Garena publishes no authorized API for it and the
+  value exists neither in the game's local data nor in the backup snapshots, so there is no
+  honest source to show it from.
 - The character card in **Newbie Preset** is a toggle, not a claim button: tapping a
   character that is already equipped unequips it. That is why the farm does not tap
   there — every fresh guest ships with Maxim, **Dimitri**, Thiva and Sonia granted and

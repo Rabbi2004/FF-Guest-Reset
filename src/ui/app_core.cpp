@@ -725,6 +725,11 @@ void AppUi::Impl::refresh_old_list() {
         }
         if (!dup) old_list_.push_back(b);
     }
+    // Join the farm's nickname record onto each UID so the saved-guest list can show
+    // the in-game name next to the ID it belongs to.
+    old_nick_.clear();
+    for (const auto& g : ffg::load_farmed_guests(ffg::effective_guest_ids_dir(cfg_)))
+        if (!g.uid.empty() && !g.nickname.empty()) old_nick_[g.uid] = g.nickname;
     if (old_sel_ >= static_cast<int>(old_list_.size())) old_sel_ = -1;
     old_list_scroll_ = clampf(old_list_scroll_, 0.0f, old_list_max_scroll_);
 }
