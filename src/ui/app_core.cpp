@@ -283,6 +283,7 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
             // UI state, so this is a timed tap sequence at measured screen positions,
             // followed by a proof screenshot stored next to the saved ID.
             const bool naming = !opts.nick_prefix.empty() && opts.nick_start > 0;
+            std::vector<uint8_t> proof;  // grabbed while the lobby is still free of popups
             if (naming) {
                 fg.nickname = nickname_for(opts.nick_prefix, opts.nick_start, cycle - 1, opts.nick_pad);
                 if (screen.first <= 0 || screen.second <= 0) screen = dev->screen_size();
@@ -328,7 +329,12 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
                     tap_pct(opts.start_x_pct, opts.start_y_pct);
                     pause_ms(static_cast<int>(std::max(0.0, opts.load_wait_sec) * 1000.0));
                     tap_pct(opts.info_x_pct, opts.info_y_pct);  // welcome dialog
-                    pause_ms(3000);
+                    // Take the proof now: a fresh account immediately cascades Newbie
+                    // Corner / Awesome Rewards popups that hide the name badge a couple
+                    // of seconds later.
+                    pause_ms(1500);
+                    proof = dev->screencap();
+                    pause_ms(1500);
 
                     if (opts.claim_taps > 0 && opts.claim_x_pct > 0.0 && opts.claim_y_pct > 0.0) {
                         stage(cycle, ctag + "claiming " + opts.claim_name + "\xE2\x80\xA6");
@@ -366,7 +372,8 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
 
             // Visual proof of the naming/claim result, saved with the ID.
             if (naming) {
-                const std::vector<uint8_t> png = dev->screencap();
+                std::vector<uint8_t> png = proof;
+                if (png.empty()) png = dev->screencap();
                 if (!png.empty()) {
                     std::string perr;
                     const std::string label = fg.nickname.empty() ? ("guest_" + fg.uid) : fg.nickname;
