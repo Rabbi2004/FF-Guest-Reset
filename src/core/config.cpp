@@ -67,9 +67,16 @@ AppConfig AppConfig::load() {
     c.farm_auto_tap = j->get_bool("farm_auto_tap", c.farm_auto_tap);
     const double tx = j->get_double("farm_tap_x", c.farm_tap_x);
     const double ty = j->get_double("farm_tap_y", c.farm_tap_y);
-    c.farm_tap_x = (tx >= 0.0 && tx <= 100.0) ? tx : 50.0;
-    c.farm_tap_y = (ty >= 0.0 && ty <= 100.0) ? ty : 84.0;
+    c.farm_tap_x = (tx >= 0.0 && tx <= 100.0) ? tx : 43.0;
+    c.farm_tap_y = (ty >= 0.0 && ty <= 100.0) ? ty : 89.0;
     c.farm_game = j->get_int("farm_game", c.farm_game) == 1 ? 1 : 0;
+    c.farm_nick_prefix = trim(j->get_string("farm_nick_prefix", c.farm_nick_prefix));
+    if (c.farm_nick_prefix.size() > 24) c.farm_nick_prefix.resize(24);
+    {
+        const int64_t ns = j->get_int("farm_nick_start", c.farm_nick_start);
+        c.farm_nick_start = ns < 0 ? 0 : (ns > 999999 ? 999999 : static_cast<int>(ns));
+    }
+    if (c.farm_nick_prefix.empty()) c.farm_nick_start = 0;  // no series without a prefix
     if (const Json* d = j->find("dismissed_updates"); d && d->is_array()) {
         for (const auto& v : d->as_array()) {
             if (v.is_string() && !v.as_string().empty()) c.dismissed_updates.push_back(v.as_string());
@@ -98,6 +105,8 @@ bool AppConfig::save(std::string* error) const {
     j.set("farm_tap_x", farm_tap_x);
     j.set("farm_tap_y", farm_tap_y);
     j.set("farm_game", farm_game);
+    j.set("farm_nick_prefix", farm_nick_prefix);
+    j.set("farm_nick_start", farm_nick_start);
     // Kept false so an older build reading this file cannot rotate the Android ID either.
     j.set("rotate_ids", false);
     Json arr = Json::array();

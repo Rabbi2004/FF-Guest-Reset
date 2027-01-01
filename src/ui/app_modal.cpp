@@ -35,7 +35,7 @@ void AppUi::Impl::draw_modal() {
         ph = 368.0f;
     } else if (modal_ == Modal::Farm) {
         pw = 560.0f;
-        ph = 440.0f;
+        ph = 470.0f;
     }
     pw = std::min(pw, W_ - 24.0f);
     ph = std::min(ph, H_ - 16.0f);
@@ -838,8 +838,8 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
     text_v(canvas_, "Tap Y (% height)", y_rc.l + 1.0f, lbl_y + 7.0f, y_rc.w(), 10.4f, 600, "Segoe UI",
            rgba(col::kTextSoft));
     draw_input_field(ID_FARM_COUNT, count_rc, farm_count_str_, "0 = until stopped", 4, 12.0f, "Consolas");
-    draw_input_field(ID_FARM_TAP_X, x_rc, farm_tap_x_str_, "50", 5, 12.0f, "Consolas");
-    draw_input_field(ID_FARM_TAP_Y, y_rc, farm_tap_y_str_, "84", 6, 12.0f, "Consolas");
+    draw_input_field(ID_FARM_TAP_X, x_rc, farm_tap_x_str_, "43", 5, 12.0f, "Consolas");
+    draw_input_field(ID_FARM_TAP_Y, y_rc, farm_tap_y_str_, "89", 6, 12.0f, "Consolas");
 
     // ---- Auto-tap toggle.
     const float ay = y0 + 112.0f;
@@ -854,8 +854,21 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
     draw_toggle(ID_FARM_AUTOTAP, ir - 8.0f - 38.0f, acy, farm_auto_tap_, col::kGold);
     regions_.push_back({ID_FARM_AUTOTAP, ar});
 
+    // ---- Name series: every new guest is typed in-game with the next number.
+    const float nly = y0 + 152.0f;
+    const float ny = y0 + 166.0f;
+    const float pre_w = 300.0f;
+    Rect pre_rc{ix, ny, ix + pre_w, ny + 32.0f};
+    Rect num_rc{pre_rc.r + gap, ny, ir, ny + 32.0f};
+    text_v(canvas_, "Name series (empty = no naming)", ix + 1.0f, nly + 7.0f, pre_w, 10.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    text_v(canvas_, "First number", num_rc.l + 1.0f, nly + 7.0f, num_rc.w(), 10.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    draw_input_field(ID_FARM_NICK_PREFIX, pre_rc, farm_nick_prefix_str_, "Rajshahi-", 7, 12.0f, "Consolas");
+    draw_input_field(ID_FARM_NICK_START, num_rc, farm_nick_start_str_, "0", 8, 12.0f, "Consolas");
+
     // ---- Status panel.
-    const float sy = y0 + 152.0f;
+    const float sy = y0 + 208.0f;
     const float by = p.b - 16.0f - 34.0f;
     Rect st_rc{ix, sy, ir, by - 18.0f};
     TextStyle path_st = mk(9.4f, 400, "Consolas");
@@ -865,11 +878,12 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
     err_st.line_height = 15.4f;
 
     const std::string run_hint =
-        "Each cycle: verified backup → reset guest → open the game → wait for the new guest ID → save it to the "
-        "folder. Keep the emulator connected.";
+        "Each cycle: verified backup → reset guest → open the game → wait for the new guest ID → type the "
+        "next name of the series → tap through the intro screens → save the ID, configuration and proof shot.";
     const std::string idle_hint =
-        "Every cycle takes a verified backup, resets the guest, opens the game and waits for the new guest ID, "
-        "then saves it to the folder below. The Android ID is never changed.";
+        "Every cycle takes a verified backup, resets the guest, opens the game and waits for the new guest ID. With a "
+        "name series set, each ID is typed in-game (Rajshahi-041, 042, …), the intro screens are tapped through, and a "
+        "\"<name> Configuration\" file plus a proof screenshot are saved. The Android ID is never changed.";
 
     // Measure first, then centre the block inside the panel: a short message must
     // not leave a dead band between the text and the folder line.
@@ -917,7 +931,8 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
         canvas_.fill_rrect(st_rc, 8.0f, rgba(0x12161B));
         canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kBorderSoft), 1.0f);
         std::string head = "Saved guest IDs: " + std::to_string(farm_total_saved_);
-        if (!farm_last_uid_.empty()) head += "  ·  last created " + farm_last_uid_;
+        if (!farm_last_uid_.empty())
+            head += "  ·  last created " + (farm_last_name_.empty() ? farm_last_uid_ : farm_last_name_);
         text_v(canvas_, trunc(head, st_rc.w() - 24.0f, 11.4f, 600), st_rc.l + 12.0f, top + 8.0f, st_rc.w() - 24.0f,
                11.4f, 600, "Segoe UI", rgba(col::kText));
         canvas_.draw_wrapped(idle_hint, st_rc.l + 12.0f, top + 24.0f, st_rc.w() - 24.0f, head_h, note_st,

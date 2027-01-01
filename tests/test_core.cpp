@@ -435,7 +435,8 @@ static void test_farm_saving() {
     g.package = "com.dts.freefiremax";
     g.app_name = "Free Fire MAX";
     g.created_at = "2026-12-28 10:00:00";
-    CHECK_EQ(guest_csv_row(g), std::string("8625834874,pw123,abc123,com.dts.freefiremax,Free Fire MAX,2026-12-28 10:00:00"));
+    CHECK_EQ(guest_csv_row(g),
+             std::string("8625834874,pw123,abc123,com.dts.freefiremax,Free Fire MAX,2026-12-28 10:00:00,"));
 
     fs::path dir = fs::path(exe_dir()) / L"test_farm_tmp";
     remove_all_quiet(dir);
@@ -476,10 +477,115 @@ static void test_farm_saving() {
     bad.uid.clear();
     CHECK(save_farmed_guest(dir, bad, &err) == GuestSaveStatus::Error);
 
+    // Older CSV files have no nickname column; their rows must still load.
+    {
+        fs::path old_dir = fs::path(exe_dir()) / L"test_farm_old";
+        remove_all_quiet(old_dir);
+        ensure_dir(old_dir);
+        write_file_atomic(old_dir / L"guest_ids.csv",
+                          std::string("8600000001,pw,oi,com.dts.freefiremax,Free Fire MAX,2026-01-01 09:00:00\n"));
+        auto rows = load_farmed_guests(old_dir);
+        CHECK_EQ(rows.size(), 1u);
+        if (!rows.empty()) {
+            CHECK_EQ(rows[0].uid, std::string("8600000001"));
+            CHECK(rows[0].nickname.empty());
+        }
+        remove_all_quiet(old_dir);
+    }
+
+    // A stale 6-column header is upgraded when the next guest is appended, and the
+    // rows that were already there survive the rewrite.
+    {
+        fs::path up_dir = fs::path(exe_dir()) / L"test_farm_upgrade";
+        remove_all_quiet(up_dir);
+        ensure_dir(up_dir);
+        write_file_atomic(up_dir / L"guest_ids.csv",
+                          std::string("uid,password,openid,package,app_name,created_at\n"
+                                      "8600000003,pw,oi,com.dts.freefiremax,Free Fire MAX,2026-01-01 09:00:00\n"));
+        FarmedGuest newer;
+        newer.uid = "8600000004";
+        newer.password = "pw2";
+        newer.openid = "oi2";
+        newer.package = "com.dts.freefiremax";
+        newer.app_name = "Free Fire MAX";
+        newer.created_at = "2027-01-01 10:00:00";
+        newer.nickname = "Rajshahi-042";
+        std::string uerr;
+        CHECK(save_farmed_guest(up_dir, newer, &uerr) == GuestSaveStatus::Saved);
+        auto csv = read_file_text(up_dir / L"guest_ids.csv");
+        CHECK(csv && csv->substr(0, guest_csv_header().size()) == guest_csv_header());
+        auto rows = load_farmed_guests(up_dir);
+        CHECK_EQ(rows.size(), 2u);
+        if (rows.size() == 2) {
+            CHECK_EQ(rows[0].uid, std::string("8600000003"));
+            CHECK(rows[0].nickname.empty());
+            CHECK_EQ(rows[1].nickname, std::string("Rajshahi-042"));
+        }
+        remove_all_quiet(up_dir);
+    }
+
     // effective_guest_ids_dir honours FFGR_GUEST_IDS_DIR.
     _putenv_s("FFGR_GUEST_IDS_DIR", path_utf8(dir).c_str());
     CHECK(effective_guest_ids_dir(AppConfig::defaults()) == dir);
     _putenv_s("FFGR_GUEST_IDS_DIR", "");
+    remove_all_quiet(dir);
+}
+
+static void test_farm_naming() {
+    // Name series: prefix + zero-padded running number.
+    CHECK_EQ(nickname_for("Rajshahi-", 41, 0), std::string("Rajshahi-041"));
+    CHECK_EQ(nickname_for("Rajshahi-", 41, 4), std::string("Rajshahi-045"));
+    CHECK_EQ(nickname_for("Rajshahi-", 99, 1), std::string("Rajshahi-100"));
+    CHECK_EQ(nickname_for("Rajshahi-", 41, 0, 0), std::string("Rajshahi-41"));
+    CHECK(nickname_for("", 41, 0).empty());
+    CHECK(nickname_for("Rajshahi-", 0, 0).empty());
+
+    // Typing goes through a POSIX shell, so the text is single-quoted.
+    CHECK_EQ(Device::escape_input_text("Rajshahi-041"), std::string("'Rajshahi-041'"));
+    CHECK_EQ(Device::escape_input_text("Two Words"), std::string("'Two Words'"));
+    CHECK_EQ(Device::escape_input_text("a'b"), std::string("'a'\\''b'"));
+    CHECK(Device::escape_input_text("\n\t").empty());
+
+    // A named guest is stored as "<nickname> Configuration.txt" and round-trips
+    // through the CSV, so the ID and its configuration can always be matched.
+    fs::path dir = fs::path(exe_dir()) / L"test_farm_named";
+    remove_all_quiet(dir);
+    FarmedGuest g;
+    g.uid = "8625834880";
+    g.password = "abcd1234";
+    g.openid = "open-1";
+    g.package = "com.dts.freefiremax";
+    g.app_name = "Free Fire MAX";
+    g.created_at = "2027-01-01 10:00:00";
+    g.nickname = "Rajshahi-041";
+    std::string err;
+    CHECK(save_farmed_guest(dir, g, &err) == GuestSaveStatus::Saved);
+    CHECK(file_exists(dir / L"Rajshahi-041 Configuration.txt"));
+    CHECK(!file_exists(dir / L"guest_8625834880.txt"));
+    auto info = read_file_text(dir / L"Rajshahi-041 Configuration.txt");
+    CHECK(info && info->find("guest_name: Rajshahi-041") != std::string::npos);
+    CHECK(info && info->find("guest_uid: 8625834880") != std::string::npos);
+    auto rows = load_farmed_guests(dir);
+    CHECK_EQ(rows.size(), 1u);
+    if (!rows.empty()) {
+        CHECK_EQ(rows[0].nickname, std::string("Rajshahi-041"));
+        CHECK_EQ(rows[0].uid, g.uid);
+    }
+
+    // Unsafe characters are replaced instead of breaking the file name.
+    FarmedGuest weird = g;
+    weird.uid = "8625834881";
+    weird.nickname = "bad/name:here";
+    CHECK(save_farmed_guest(dir, weird, &err) == GuestSaveStatus::Saved);
+    CHECK(file_exists(dir / L"bad_name_here Configuration.txt"));
+
+    // Proof screenshots land next to the configuration under the same label.
+    const std::vector<uint8_t> png{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    CHECK(save_guest_proof(dir, "Rajshahi-041", png, &err));
+    CHECK(file_exists(dir / L"Rajshahi-041 proof.png"));
+    auto saved_png = read_file_bytes(dir / L"Rajshahi-041 proof.png");
+    CHECK(saved_png && saved_png->size() == png.size());
+    CHECK(!save_guest_proof(dir, "Rajshahi-041", {}, &err));
     remove_all_quiet(dir);
 }
 
@@ -602,6 +708,7 @@ int main(int argc, char** argv) {
     test_config();
     test_helpers();
     test_farm_saving();
+    test_farm_naming();
     test_wm_size_parser();
     test_offline_mode();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

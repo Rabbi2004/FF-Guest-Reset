@@ -25,9 +25,12 @@ struct AppConfig {
     std::string guest_ids_dir;                   // folder for farmed guest IDs (empty = default)
     int farm_count = 3;                          // guest IDs per run; 0 = keep going until stopped
     bool farm_auto_tap = true;                   // tap the Guest login spot while waiting
-    double farm_tap_x = 50.0;                    // tap X as % of screen width
-    double farm_tap_y = 84.0;                    // tap Y as % of screen height
+    double farm_tap_x = 43.0;                    // tap X as % of screen width (Guest button)
+    double farm_tap_y = 89.0;                    // tap Y as % of screen height
     int farm_game = 0;                           // 0 = Free Fire MAX, 1 = Free Fire
+    // Name series: each new guest is typed in-game with prefix + running number (empty = skip naming).
+    std::string farm_nick_prefix;                // e.g. "Rajshahi-"
+    int farm_nick_start = 0;                     // first number, e.g. 41 -> Rajshahi-041
 
     static AppConfig defaults();
     static AppConfig load();

@@ -50,8 +50,12 @@ a verified pre-reset backup system and signed online auto-updates.
   switching back is always possible.
 - **Guest Farm** — automatically create new guest IDs one after another: each cycle
   backs up the current guest, resets it, opens the game, auto-taps the Guest login
-  spot until the new guest ID appears, and saves every new ID to a folder
-  (`%USERPROFILE%\FF_Guest_Reset_Guest_IDs\guest_ids.csv` + `guest_<uid>.txt`).
+  spot until the new guest ID appears, types the next name of an optional series
+  (`Rajshahi-041`, `Rajshahi-042`, …), taps through the intro screens (a fresh guest
+  already owns and has equipped the default character **Dimitri**) and saves the ID,
+  its configuration file and a proof screenshot to a folder
+  (`%USERPROFILE%\FF_Guest_Reset_Guest_IDs\guest_ids.csv` +
+  `<name> Configuration.txt` / `guest_<uid>.txt` + `<name> proof.png`).
 - **Custom logos** — drop PNG files into `resources\` to brand the EXE icon, title bar,
   both game cards and the update banner / update dialog (drawn artwork is used as a
   fallback when a file is absent).
@@ -158,7 +162,9 @@ Dialog options:
 | Game to farm | Free Fire MAX or Free Fire. |
 | Guest IDs to create | How many new guest IDs to create (`0` = keep going until you press Stop). |
 | Auto-tap the Guest login button | While waiting for the new guest ID, tap the login screen at the marked spot (using `adb shell input tap`) so the game creates the guest account. |
-| Tap X (% width) / Tap Y (% height) | Position of the **Guest** button on the game's login screen as a percentage of the emulator screen (defaults 50 % × 84 %). |
+| Tap X (% width) / Tap Y (% height) | Position of the **Guest** button on the game's login screen as a percentage of the emulator screen (defaults 43 % × 89 %, measured on 1600×900). |
+| Name series | Prefix for the in-game nickname typed for every new guest, for example `Rajshahi-`. Leave it empty to keep guests unnamed. |
+| First number | First number of the series (`41` with the prefix `Rajshahi-` gives `Rajshahi-041`, then `Rajshahi-042`, …). |
 | Open folder | Opens the folder where farmed IDs are saved. |
 
 Each cycle:
@@ -167,7 +173,12 @@ Each cycle:
 2. Resets the guest identity (Android ID is never changed; GAID only if enabled).
 3. Opens the game and polls for the new guest ID for up to 150 s.
 4. With auto-tap on, taps the configured spot every 5 s (starting 22 s after launch).
-5. Writes the new guest ID to the folder and starts the next cycle.
+5. With a name series set, taps the nickname field, clears the suggested name, types
+   the next name, confirms with **LET'S GO!** (twice — the first tap only closes the
+   keyboard), picks the experience card, presses **START** and confirms the welcome
+   dialog, then takes a screenshot as proof. A fresh guest already owns and has
+   equipped the default character **Dimitri**, so nothing has to be claimed.
+6. Writes the new guest ID to the folder and starts the next cycle.
 
 Farmed IDs are validated as digits-only and de-duplicated against the CSV.
 
@@ -178,9 +189,14 @@ Default folder: `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` (override with
 
 ```
 <Guest IDs folder>\
-  guest_ids.csv          one row per guest: uid,password,openid,package,app_name,created_at
-  guest_<uid>.txt        readable copy: guest_uid, guest_password, openid, package, game, created_at
+  guest_ids.csv                 one row per guest: uid,password,openid,package,app_name,created_at,nickname
+  Rajshahi-041 Configuration.txt   readable copy: guest_name, guest_uid, guest_password, openid, package, game, created_at
+  Rajshahi-041 proof.png       screenshot taken right after the name was typed and claimed
+  guest_<uid>.txt              same readable copy for guests that were left unnamed
 ```
+
+Every saved ID therefore has a configuration file whose name starts with the Guest ID
+name it belongs to, so ID and configuration can always be matched.
 
 ### Notes
 
@@ -191,8 +207,17 @@ Default folder: `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` (override with
 - Stop the farm with **Stop farm** in the dialog; the current step finishes first.
   Other actions (Reset, Refresh, Old Guest login, updates) are blocked while the farm
   runs.
-- **Not verified against MSI App Player yet** — this feature was built without access
-  to the emulator; auto-tap coordinates and timings may need tuning on your setup.
+- The game never tells the app which screen it is on, so naming is a run of timed taps
+  at measured screen positions. The proof screenshot next to each ID is how you confirm
+  a name really landed; adjust the positions if it does not.
+- The character card in **Newbie Preset** is a toggle, not a claim button: tapping a
+  character that is already equipped unequips it. That is why the farm does not tap
+  there — every fresh guest ships with Maxim, **Dimitri**, Thiva and Sonia granted and
+  equipped.
+- Verified end to end on MSI App Player (1600×900): backup → reset → launch → auto-tap
+  → new guest ID → typed name (checked in the proof screenshot) → saved record. Allow
+  roughly 4–6 minutes per named guest ID; most of it is the Android framework restart
+  after the account cleanup.
 - The dialog UI is screenshot-tested offline with `tools\qa_farm.ps1`, which runs the
   test build with `FFGR_OFFLINE=1` so the emulator is never contacted.
 

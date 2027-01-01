@@ -320,7 +320,8 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             int id = hit_test(mx, my);
             bool is_input = (id == ID_SETTINGS_URL || id == ID_SETTINGS_OLD_UID || id == ID_SETTINGS_OLD_PASS ||
-                             id == ID_FARM_COUNT || id == ID_FARM_TAP_X || id == ID_FARM_TAP_Y);
+                             id == ID_FARM_COUNT || id == ID_FARM_TAP_X || id == ID_FARM_TAP_Y ||
+                             id == ID_FARM_NICK_PREFIX || id == ID_FARM_NICK_START);
             if ((modal_ == Modal::Settings || modal_ == Modal::Farm) && set_focus_ >= 1 && !is_input) {
                 set_focus_ = 0;
                 set_sel_all_ = false;

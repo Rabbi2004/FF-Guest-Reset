@@ -105,6 +105,11 @@ struct WatchResult {
     GuestInfo guest;
 };
 
+// Android KEYCODE_* values used by the guest naming sequence.
+inline constexpr int kKeycodeEnter = 66;
+inline constexpr int kKeycodeDel = 67;
+inline constexpr int kKeycodeBack = 4;
+
 // ---------------------------------------------------------------- ADB -------
 class Adb {
 public:
@@ -192,6 +197,13 @@ public:
     bool tap(int x, int y);
     std::pair<int, int> screen_size();
     static std::pair<int, int> parse_wm_size(const std::string& out);
+
+    // Typing / key events for the in-game naming sequence, plus a PNG screenshot
+    // of the display used as proof that a step really happened.
+    bool type_text(const std::string& text);
+    bool key(int keycode, int count = 1);
+    std::vector<uint8_t> screencap();
+    static std::string escape_input_text(const std::string& text);
 
     // Helpers exposed for tests.
     static std::vector<ExtGuestFile> parse_ext_listing(const std::string& listing);

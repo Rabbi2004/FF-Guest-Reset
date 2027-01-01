@@ -224,14 +224,23 @@ std::optional<std::string> Device::root_cat(const std::string& path) {
 }
 
 void Device::reconnect_adb() {
+    // Emulators such as MSI App Player / BlueStacks are reached over TCP, and a
+    // framework restart drops that transport: it has to be re-opened with
+    // `adb connect` before the serial shows up again.
+    const bool tcp = serial_.find(':') != std::string::npos;
     try {
         adb_->run({"disconnect"}, 10000);
     } catch (...) {
     }
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (std::chrono::steady_clock::now() < deadline) {
+        if (tcp) {
+            try {
+                adb_->run({"connect", serial_}, 8000);
+            } catch (...) {
+            }
+        }
         try {
-            adb_->run({"wait-for-device"}, 25000);
             auto r = adb_->run({"devices"}, 8000);
             for (const auto& [s, st] : Adb::parse_devices(r.out)) {
                 if (s == serial_ && st == "device") return;
@@ -450,12 +459,15 @@ void Device::start_framework() {
         reconnect_adb();
         std::this_thread::sleep_for(1s);
     }
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(110);
+    // The first boot after an account cleanup rebuilds caches and can take several
+    // minutes on a slow host, so wait patiently and accept either readiness signal.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
     while (std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(2s);
         Adb::Result r;
         try {
-            r = sh("getprop init.svc.zygote; service check activity; pm path android", 12000);
+            r = sh("getprop init.svc.zygote; getprop sys.boot_completed; service check activity; pm path android",
+                   12000);
         } catch (...) {
             reconnect_adb();
             continue;
@@ -465,9 +477,19 @@ void Device::start_framework() {
             reconnect_adb();
             continue;
         }
-        if (r.out.find("running") != std::string::npos &&
-            r.out.find("Service activity: found") != std::string::npos &&
-            r.out.find("package:") != std::string::npos) {
+        bool zygote = false, activity = false, framework = false, booted = false;
+        for (const auto& raw : split_lines(r.out)) {
+            const std::string line = trim(raw);
+            if (line == "running")
+                zygote = true;
+            else if (line == "1")
+                booted = true;
+            else if (line == "Service activity: found")
+                activity = true;
+            else if (starts_with(line, "package:"))
+                framework = true;
+        }
+        if (zygote && framework && (activity || booted)) {
             std::this_thread::sleep_for(2s);
             return;
         }
@@ -1118,6 +1140,60 @@ bool Device::tap(int x, int y) {
         return r.rc == 0;
     } catch (...) {
         return false;
+    }
+}
+
+// The typed text is parsed once more by the device shell, so it is wrapped in
+// single quotes: spaces survive and every metacharacter becomes inert. A literal
+// apostrophe is written as the classic '\'' sequence. Plain names such as
+// "Rajshahi-041" pass through untouched apart from the surrounding quotes.
+std::string Device::escape_input_text(const std::string& text) {
+    std::string body;
+    body.reserve(text.size() + 8);
+    for (char ch : text) {
+        if (ch == '\n' || ch == '\r' || ch == '\t') continue;
+        if (ch == '\'') {
+            body += "'\\''";
+        } else {
+            body.push_back(ch);
+        }
+    }
+    if (body.empty()) return std::string();
+    return "'" + body + "'";
+}
+
+bool Device::type_text(const std::string& text) {
+    const std::string esc = escape_input_text(text);
+    if (esc.empty()) return false;
+    try {
+        auto r = sh("input text " + esc, 15000);
+        return r.rc == 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool Device::key(int keycode, int count) {
+    if (keycode < 0) return false;
+    const int times = count > 0 ? count : 1;
+    try {
+        for (int i = 0; i < times; ++i) {
+            auto r = sh("input keyevent " + std::to_string(keycode), 10000);
+            if (r.rc != 0) return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::vector<uint8_t> Device::screencap() {
+    try {
+        auto r = adb_->exec_out(serial_, "screencap -p", 30000);
+        if (r.rc != 0 || r.out.empty()) return {};
+        return r.out;
+    } catch (...) {
+        return {};
     }
 }
 

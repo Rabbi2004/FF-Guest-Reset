@@ -278,6 +278,71 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
             fg.package = opts.package;
             fg.app_name = opts.app_name;
             fg.created_at = now_local("%Y-%m-%d %H:%M:%S");
+
+            // ---- In-game naming + tutorial walk-through.  The game never reports its
+            // UI state, so this is a timed tap sequence at measured screen positions,
+            // followed by a proof screenshot stored next to the saved ID.
+            const bool naming = !opts.nick_prefix.empty() && opts.nick_start > 0;
+            if (naming) {
+                fg.nickname = nickname_for(opts.nick_prefix, opts.nick_start, cycle - 1, opts.nick_pad);
+                if (screen.first <= 0 || screen.second <= 0) screen = dev->screen_size();
+                auto pct_xy = [&](double xp, double yp, int& x, int& y) {
+                    if (screen.first <= 0 || screen.second <= 0) return false;
+                    x = std::clamp(static_cast<int>(std::lround(screen.first * xp / 100.0)), 0, screen.first - 1);
+                    y = std::clamp(static_cast<int>(std::lround(screen.second * yp / 100.0)), 0, screen.second - 1);
+                    return true;
+                };
+                auto tap_pct = [&](double xp, double yp) {
+                    int x = 0, y = 0;
+                    if (pct_xy(xp, yp, x, y)) dev->tap(x, y);
+                };
+                if (fg.nickname.empty()) {
+                    log("warn", "Cannot name this guest (bad name series settings) - saving it unnamed.");
+                    fg.nickname.clear();
+                } else if (screen.first <= 0 || screen.second <= 0) {
+                    log("warn", "Cannot name this guest (unknown emulator screen size) - saving it unnamed.");
+                    fg.nickname.clear();
+                } else {
+                    stage(cycle, ctag + "naming the guest " + fg.nickname + "\xE2\x80\xA6");
+                    pause_ms(static_cast<int>(std::max(0.0, opts.name_screen_wait_sec) * 1000.0));
+                    tap_pct(opts.name_x_pct, opts.name_y_pct);  // focus the nickname field
+                    pause_ms(900);
+                    dev->key(kKeycodeDel, 24);  // clear a suggested name
+                    pause_ms(400);
+                    const bool typed = dev->type_text(fg.nickname);
+                    pause_ms(static_cast<int>(std::max(0.0, opts.type_wait_sec) * 1000.0));
+                    log(typed ? "info" : "warn", "Typed the name " + fg.nickname +
+                                                     (typed ? "." : " - typing failed, the field may be empty."));
+
+                    // "LET'S GO!" needs two taps: the first one only closes the keyboard.
+                    const int go = opts.go_taps > 0 ? opts.go_taps : 1;
+                    for (int t = 0; t < go; ++t) {
+                        if (cancel->load()) break;
+                        tap_pct(opts.go_x_pct, opts.go_y_pct);
+                        pause_ms(static_cast<int>(std::max(0.0, opts.go_wait_sec) * 1000.0));
+                    }
+                    // Experience choice: the right-hand card skips the training mission.
+                    stage(cycle, ctag + "finishing the intro screens\xE2\x80\xA6");
+                    tap_pct(opts.exp_x_pct, opts.exp_y_pct);
+                    pause_ms(2000);
+                    tap_pct(opts.start_x_pct, opts.start_y_pct);
+                    pause_ms(static_cast<int>(std::max(0.0, opts.load_wait_sec) * 1000.0));
+                    tap_pct(opts.info_x_pct, opts.info_y_pct);  // welcome dialog
+                    pause_ms(3000);
+
+                    if (opts.claim_taps > 0 && opts.claim_x_pct > 0.0 && opts.claim_y_pct > 0.0) {
+                        stage(cycle, ctag + "claiming " + opts.claim_name + "\xE2\x80\xA6");
+                        for (int t = 0; t < opts.claim_taps; ++t) {
+                            if (cancel->load()) break;
+                            tap_pct(opts.claim_x_pct, opts.claim_y_pct);
+                            pause_ms(static_cast<int>(std::max(0.0, opts.claim_interval_sec) * 1000.0));
+                        }
+                    } else {
+                        log("info", opts.claim_name + " ships equipped on a fresh guest - nothing to claim.");
+                    }
+                }
+            }
+
             std::string serr;
             const GuestSaveStatus st = save_farmed_guest(ids_dir, fg, &serr);
             if (st == GuestSaveStatus::Error) throw CoreError("Could not save guest ID " + fg.uid + ": " + serr);
@@ -294,9 +359,23 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
             g.farm_saved = created;
             g.farm_duplicate = dup;
             g.farm_path = path_utf8(ids_dir);
+            g.farm_name = fg.nickname;
             g.guest = found;
             g.new_guest_uid = fg.uid;
             bus->post(std::move(g));
+
+            // Visual proof of the naming/claim result, saved with the ID.
+            if (naming) {
+                const std::vector<uint8_t> png = dev->screencap();
+                if (!png.empty()) {
+                    std::string perr;
+                    const std::string label = fg.nickname.empty() ? ("guest_" + fg.uid) : fg.nickname;
+                    if (save_guest_proof(ids_dir, label, png, &perr))
+                        log("info", "Proof screenshot saved: " + label + " proof.png");
+                    else
+                        log("warn", "Could not save the proof screenshot: " + perr);
+                }
+            }
             log("ok", "Cycle " + std::to_string(cycle) + ": guest ID " + fg.uid +
                           (dup ? " detected (already saved)." : " created and saved to " + path_utf8(ids_dir)));
             if (opts.target_count > 0 && created >= opts.target_count) break;
@@ -1131,6 +1210,7 @@ void AppUi::Impl::on_farm_guest(const Ev& e) {
     const int widx = e.idx == 1 ? 1 : 0;
     const AppDef& app = installed_apps()[widx];
     farm_last_uid_ = e.new_guest_uid.empty() ? e.guest.uid : e.new_guest_uid;
+    farm_last_name_ = e.farm_name;
     farm_created_ = e.farm_saved;
     if (e.guest.found()) {
         cards_[widx].guest = e.guest;
@@ -1141,9 +1221,10 @@ void AppUi::Impl::on_farm_guest(const Ev& e) {
     if (e.farm_duplicate) {
         add_log("warn", app.name + ": guest ID " + farm_last_uid_ + " was already saved.");
     } else {
-        add_log("ok", app.name + ": new guest ID created \xE2\x86\x92 " + farm_last_uid_ + " (" +
+        add_log("ok", app.name + ": new guest ID created \xE2\x86\x92 " + farm_last_uid_ +
+                          (farm_last_name_.empty() ? "" : " named " + farm_last_name_) + " (" +
                           std::to_string(e.farm_saved) + " saved this run)");
-        toast(1, "Guest ID " + farm_last_uid_ + " saved");
+        toast(1, "Guest ID " + (farm_last_name_.empty() ? farm_last_uid_ : farm_last_name_) + " saved");
     }
     refresh_farm_total();
     kick();
@@ -1301,6 +1382,8 @@ void AppUi::Impl::open_farm_modal() {
         farm_auto_tap_ = cfg_.farm_auto_tap;
         farm_tap_x_str_ = fmt_pct(cfg_.farm_tap_x);
         farm_tap_y_str_ = fmt_pct(cfg_.farm_tap_y);
+        farm_nick_prefix_str_ = cfg_.farm_nick_prefix;
+        farm_nick_start_str_ = cfg_.farm_nick_start > 0 ? std::to_string(cfg_.farm_nick_start) : std::string();
         farm_error_.clear();
         set_focus_ = 0;
         set_sel_all_ = false;
@@ -1370,13 +1453,41 @@ void AppUi::Impl::start_farm() {
         return true;
     };
     double tx = cfg_.farm_tap_x, ty = cfg_.farm_tap_y;
-    if (!parse_pct(farm_tap_x_str_, 50.0, tx, "Tap X")) {
+    if (!parse_pct(farm_tap_x_str_, 43.0, tx, "Tap X")) {
         kick();
         return;
     }
-    if (!parse_pct(farm_tap_y_str_, 84.0, ty, "Tap Y")) {
+    if (!parse_pct(farm_tap_y_str_, 89.0, ty, "Tap Y")) {
         kick();
         return;
+    }
+
+    // Name series: prefix + running number typed in-game for each new guest.
+    std::string nick_prefix;
+    for (char ch : trim(farm_nick_prefix_str_)) {
+        const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        ch == '-' || ch == '_' || ch == '.' || ch == ' ';
+        if (ok) nick_prefix.push_back(ch);
+    }
+    if (nick_prefix.size() > 24) nick_prefix.resize(24);
+    int nick_start = 0;
+    if (!nick_prefix.empty()) {
+        const std::string ns = trim(farm_nick_start_str_);
+        if (ns.empty() || ns.find_first_not_of("0123456789") != std::string::npos) {
+            farm_error_ = "The first number of the name series must be digits only (for example 41).";
+            kick();
+            return;
+        }
+        try {
+            nick_start = std::stoi(ns);
+        } catch (...) {
+            nick_start = 0;
+        }
+        if (nick_start < 1 || nick_start > 999999) {
+            farm_error_ = "The first number of the name series must be between 1 and 999999.";
+            kick();
+            return;
+        }
     }
 
     cfg_.farm_game = idx;
@@ -1384,6 +1495,8 @@ void AppUi::Impl::start_farm() {
     cfg_.farm_auto_tap = farm_auto_tap_;
     cfg_.farm_tap_x = tx;
     cfg_.farm_tap_y = ty;
+    cfg_.farm_nick_prefix = nick_prefix;
+    cfg_.farm_nick_start = nick_prefix.empty() ? 0 : nick_start;
     {
         std::string err;
         if (!cfg_.save(&err)) add_log("warn", "Could not save Guest Farm settings: " + err);
@@ -1398,6 +1511,8 @@ void AppUi::Impl::start_farm() {
     opts.auto_tap = farm_auto_tap_;
     opts.tap_x_pct = tx;
     opts.tap_y_pct = ty;
+    opts.nick_prefix = nick_prefix;
+    opts.nick_start = nick_start;
 
     auto token = std::make_shared<std::atomic_bool>(false);
     farm_cancel_ = token;
@@ -1407,6 +1522,7 @@ void AppUi::Impl::start_farm() {
     farm_target_ = count;
     farm_created_ = 0;
     farm_last_uid_.clear();
+    farm_last_name_.clear();
     farm_stage_ = "Starting\xE2\x80\xA6";
     set_focus_ = 0;
     set_sel_all_ = false;
@@ -1568,6 +1684,8 @@ std::string* AppUi::Impl::active_text() {
         if (set_focus_ == 4) return &farm_count_str_;
         if (set_focus_ == 5) return &farm_tap_x_str_;
         if (set_focus_ == 6) return &farm_tap_y_str_;
+        if (set_focus_ == 7) return &farm_nick_prefix_str_;
+        if (set_focus_ == 8) return &farm_nick_start_str_;
         return nullptr;
     }
     if (set_focus_ == 1) return &set_update_url_;
@@ -1594,11 +1712,21 @@ void AppUi::Impl::active_insert(const std::string& t) {
         } else if (set_focus_ == 5 || set_focus_ == 6) {
             // Tap percentages: digits and a decimal point.
             if (!((ch >= '0' && ch <= '9') || ch == '.')) continue;
+        } else if (set_focus_ == 7) {
+            // Name series prefix: what the game nickname field accepts.
+            bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                      ch == '-' || ch == '_' || ch == '.' || ch == ' ';
+            if (!ok) continue;
+        } else if (set_focus_ == 8) {
+            if (ch < '0' || ch > '9') continue;
         }
         filtered.push_back(ch);
     }
     if (filtered.empty()) return;
-    size_t limit = set_focus_ == 2 ? 24 : (set_focus_ == 3 ? 128 : (set_focus_ == 4 ? 3 : (set_focus_ == 5 || set_focus_ == 6 ? 5 : 800)));
+    size_t limit = set_focus_ == 2 ? 24
+                   : (set_focus_ == 3 ? 128
+                      : (set_focus_ == 4 ? 3 : (set_focus_ == 5 || set_focus_ == 6 ? 5
+                                                : (set_focus_ == 7 ? 24 : (set_focus_ == 8 ? 6 : 800)))));
     if (set_caret_ > dst->size()) set_caret_ = dst->size();
     size_t room = dst->size() >= limit ? 0 : limit - dst->size();
     if (filtered.size() > room) filtered.resize(room);
@@ -1607,7 +1735,7 @@ void AppUi::Impl::active_insert(const std::string& t) {
     set_caret_ += filtered.size();
     if (set_focus_ == 1)
         set_error_.clear();
-    else if (set_focus_ >= 4 && set_focus_ <= 6)
+    else if (set_focus_ >= 4 && set_focus_ <= 8)
         farm_error_.clear();
     else
         old_error_.clear();
@@ -1668,7 +1796,9 @@ void AppUi::Impl::on_click(int id) {
     if (id == ID_MODAL_BLOCK || id == ID_NONE) return;
     if (modal_ == Modal::Settings && id != ID_SETTINGS_URL && id != ID_SETTINGS_OLD_UID && id != ID_SETTINGS_OLD_PASS)
         set_focus_ = 0;
-    if (modal_ == Modal::Farm && id != ID_FARM_COUNT && id != ID_FARM_TAP_X && id != ID_FARM_TAP_Y) set_focus_ = 0;
+    if (modal_ == Modal::Farm && id != ID_FARM_COUNT && id != ID_FARM_TAP_X && id != ID_FARM_TAP_Y &&
+        id != ID_FARM_NICK_PREFIX && id != ID_FARM_NICK_START)
+        set_focus_ = 0;
 
     switch (id) {
         // ---- title bar
@@ -1915,6 +2045,30 @@ void AppUi::Impl::on_click(int id) {
             float inner_w = input_rect_[6].w() - 22.0f;
             float rel = mouse_x_ - inner_x + input_scroll_[6];
             set_caret_ = canvas_.hit_text_index(farm_tap_y_str_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_FARM_NICK_PREFIX: {
+            if (modal_ != Modal::Farm || farm_running_) return;
+            set_focus_ = 7;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[7].l + 11.0f;
+            float inner_w = input_rect_[7].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[7];
+            set_caret_ = canvas_.hit_text_index(farm_nick_prefix_str_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_FARM_NICK_START: {
+            if (modal_ != Modal::Farm || farm_running_) return;
+            set_focus_ = 8;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[8].l + 11.0f;
+            float inner_w = input_rect_[8].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[8];
+            set_caret_ = canvas_.hit_text_index(farm_nick_start_str_, rel, ist, inner_w, 0.0f);
             kick();
             return;
         }

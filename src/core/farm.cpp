@@ -1,5 +1,7 @@
 #include "core/farm.h"
 
+#include <cwchar>
+
 #include "core/util.h"
 
 namespace ffg {
@@ -36,7 +38,34 @@ std::vector<std::string> parse_csv_line(const std::string& line) {
     return out;
 }
 
+// Windows cannot use these in a file name; nicknames are otherwise kept verbatim
+// so the file matches the in-game name exactly.
+std::wstring sanitize_name(const std::string& utf8) {
+    std::wstring w = utf8_to_wide(trim(utf8));
+    static const wchar_t* bad = L"\\/:*?\"<>|";
+    std::wstring out;
+    out.reserve(w.size());
+    for (wchar_t ch : w) {
+        if (ch < 32 || wcschr(bad, ch) != nullptr)
+            out.push_back(L'_');
+        else
+            out.push_back(ch);
+    }
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    if (out.size() > 80) out.resize(80);
+    return out;
+}
+
 }  // namespace
+
+std::string nickname_for(const std::string& prefix, int start, int index, int pad) {
+    if (prefix.empty() || start <= 0) return std::string();
+    const int n = start + (index > 0 ? index : 0);
+    std::string num = std::to_string(n);
+    const int width = pad < 1 ? 1 : pad;
+    while (static_cast<int>(num.size()) < width) num.insert(num.begin(), '0');
+    return prefix + num;
+}
 
 std::string csv_escape(const std::string& s) {
     bool need = false;
@@ -59,12 +88,13 @@ std::string csv_escape(const std::string& s) {
 }
 
 std::string guest_csv_header() {
-    return "uid,password,openid,package,app_name,created_at";
+    return "uid,password,openid,package,app_name,created_at,nickname";
 }
 
 std::string guest_csv_row(const FarmedGuest& g) {
     return csv_escape(g.uid) + "," + csv_escape(g.password) + "," + csv_escape(g.openid) + "," +
-           csv_escape(g.package) + "," + csv_escape(g.app_name) + "," + csv_escape(g.created_at);
+           csv_escape(g.package) + "," + csv_escape(g.app_name) + "," + csv_escape(g.created_at) + "," +
+           csv_escape(g.nickname);
 }
 
 std::vector<FarmedGuest> load_farmed_guests(const std::filesystem::path& dir) {
@@ -88,6 +118,7 @@ std::vector<FarmedGuest> load_farmed_guests(const std::filesystem::path& dir) {
         g.package = f[3];
         g.app_name = f[4];
         g.created_at = f[5];
+        if (f.size() >= 7) g.nickname = f[6];  // added later: older rows stay readable
         out.push_back(std::move(g));
     }
     return out;
@@ -116,6 +147,15 @@ GuestSaveStatus save_farmed_guest(const std::filesystem::path& dir, const Farmed
     std::string content;
     if (auto old = read_file_text(csv); old && !old->empty()) {
         content = *old;
+        // Files written before the nickname column carry the 6-column header.  Rows
+        // now have 7 fields, so the header is upgraded once to keep the columns
+        // lined up when the CSV is opened in a spreadsheet.
+        const size_t nl = content.find('\n');
+        const std::string head = trim_right(nl == std::string::npos ? content : content.substr(0, nl));
+        if (starts_with(head, "uid") && head != guest_csv_header()) {
+            const std::string tail = nl == std::string::npos ? std::string("\n") : content.substr(nl);
+            content = guest_csv_header() + tail;
+        }
         if (content.back() != '\n') content.push_back('\n');
     } else {
         content = guest_csv_header() + "\n";
@@ -126,8 +166,13 @@ GuestSaveStatus save_farmed_guest(const std::filesystem::path& dir, const Farmed
         return GuestSaveStatus::Error;
     }
 
-    const std::filesystem::path detail = dir / (L"guest_" + utf8_to_wide(g.uid) + L".txt");
+    // Named guests get "<nickname> Configuration.txt" so the file itself says
+    // which Guest ID it belongs to; unnamed ones keep the UID-based name.
+    const std::wstring stem = g.nickname.empty() ? (L"guest_" + utf8_to_wide(g.uid))
+                                                 : (sanitize_name(g.nickname) + L" Configuration");
+    const std::filesystem::path detail = dir / (stem + L".txt");
     std::string info;
+    if (!g.nickname.empty()) info += "guest_name: " + g.nickname + "\n";
     info += "guest_uid: " + g.uid + "\n";
     info += "guest_password: " + g.password + "\n";
     info += "openid: " + g.openid + "\n";
@@ -139,6 +184,26 @@ GuestSaveStatus save_farmed_guest(const std::filesystem::path& dir, const Farmed
         return GuestSaveStatus::Error;
     }
     return GuestSaveStatus::Saved;
+}
+
+bool save_guest_proof(const std::filesystem::path& dir, const std::string& label,
+                      const std::vector<uint8_t>& png, std::string* error) {
+    if (png.empty()) {
+        if (error) *error = "Screenshot is empty";
+        return false;
+    }
+    std::wstring stem = sanitize_name(label);
+    if (stem.empty()) stem = L"guest";
+    const std::filesystem::path out = dir / (stem + L" proof.png");
+    if (!ensure_dir(dir)) {
+        if (error) *error = "Cannot create folder: " + path_utf8(dir);
+        return false;
+    }
+    if (!write_file_atomic(out, png)) {
+        if (error) *error = "Cannot write " + path_utf8(out);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace ffg

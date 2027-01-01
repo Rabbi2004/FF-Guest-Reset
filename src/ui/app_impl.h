@@ -138,6 +138,8 @@ enum : int {
     ID_FARM_COUNT,
     ID_FARM_TAP_X,
     ID_FARM_TAP_Y,
+    ID_FARM_NICK_PREFIX,
+    ID_FARM_NICK_START,
     // Must stay clear of the ids above: rows occupy OLD_ROW + [0..99].
     ID_SETTINGS_OLD_ROW = 400,
 };
@@ -362,6 +364,7 @@ struct Ev {
     bool farm_cancelled = false;
     bool farm_duplicate = false;
     std::string farm_path;
+    std::string farm_name;  // in-game nickname given to this guest (empty = unnamed)
 };
 
 struct EventBus {
@@ -495,10 +498,12 @@ struct AppUi::Impl {
     int farm_total_saved_ = 0;
     std::string farm_stage_;
     std::string farm_last_uid_;
+    std::string farm_last_name_;
     std::string farm_error_;
     bool farm_auto_tap_ = true;
     int farm_game_sel_ = 0;
     std::string farm_count_str_, farm_tap_x_str_, farm_tap_y_str_;
+    std::string farm_nick_prefix_str_, farm_nick_start_str_;
 
     // ---- activity log
     std::vector<LogEntry> log_;
@@ -547,8 +552,8 @@ struct AppUi::Impl {
     bool set_auto_check_ = true, set_auto_open_ = true, set_rotate_ = false;
     int set_focus_ = 0;
     size_t set_caret_ = 0;
-    Rect input_rect_[7];
-    float input_scroll_[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    Rect input_rect_[9];
+    float input_scroll_[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     wchar_t high_surrogate_ = 0;
     bool set_sel_all_ = false;
 
