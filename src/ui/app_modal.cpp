@@ -859,41 +859,58 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
     const float by = p.b - 16.0f - 34.0f;
     Rect st_rc{ix, sy, ir, by - 18.0f};
     TextStyle path_st = mk(9.4f, 400, "Consolas");
+    TextStyle note_st = mk(9.9f, 400, "Segoe UI");
+    note_st.line_height = 14.5f;
+    TextStyle err_st = mk(10.6f, 400, "Segoe UI");
+    err_st.line_height = 15.4f;
+
+    const std::string run_hint =
+        "Each cycle: verified backup → reset guest → open the game → wait for the new guest ID → save it to the "
+        "folder. Keep the emulator connected.";
+    const std::string idle_hint =
+        "Every cycle takes a verified backup, resets the guest, opens the game and waits for the new guest ID, "
+        "then saves it to the folder below. The Android ID is never changed.";
+
+    // Measure first, then centre the block inside the panel: a short message must
+    // not leave a dead band between the text and the folder line.
+    float head_h = 0.0f;  // height of the text block above the folder line
+    if (running) {
+        head_h = 42.0f + canvas_.measure_wrapped(run_hint, st_rc.w() - 48.0f, note_st);
+    } else if (!farm_error_.empty()) {
+        head_h = canvas_.measure_wrapped(farm_error_, st_rc.w() - 48.0f, err_st);
+    } else {
+        head_h = 24.0f + canvas_.measure_wrapped(idle_hint, st_rc.w() - 24.0f, note_st);
+    }
+    const float top = st_rc.t + clampf((st_rc.h() - (head_h + 34.0f)) * 0.5f, 12.0f, st_rc.h());
+
     auto draw_folder_line = [&]() {
-        canvas_.draw_glyph(L"\uE8B7", Rect{st_rc.l + 12.0f, st_rc.b - 30.0f, st_rc.l + 28.0f, st_rc.b - 14.0f},
-                           rgba(col::kDim), 9.0f);
+        const float fcy = std::min(st_rc.b - 16.0f, top + head_h + 18.0f);
+        canvas_.draw_glyph(L"\uE8B7", Rect{st_rc.l + 12.0f, fcy - 8.0f, st_rc.l + 28.0f, fcy + 8.0f}, rgba(col::kDim),
+                           9.0f);
         std::string fp = fit_middle(canvas_, path_utf8(effective_guest_ids_dir(cfg_)), st_rc.w() - 52.0f, path_st);
-        text_v(canvas_, fp, st_rc.l + 36.0f, st_rc.b - 22.0f, st_rc.w() - 48.0f, 9.4f, 400, "Consolas",
-               rgba(col::kDim));
+        text_v(canvas_, fp, st_rc.l + 36.0f, fcy, st_rc.w() - 48.0f, 9.4f, 400, "Consolas", rgba(col::kDim));
     };
     if (running) {
         canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kGold, 0.08f));
         canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kGold, 0.26f), 1.0f);
         float ang = static_cast<float>(std::fmod(now_ * 300.0, 360.0));
-        canvas_.draw_spinner(st_rc.l + 20.0f, st_rc.t + 22.0f, 7.5f, ang, rgba(0x303845), rgba(col::kGold), 2.0f);
+        canvas_.draw_spinner(st_rc.l + 20.0f, top + 8.0f, 7.5f, ang, rgba(0x303845), rgba(col::kGold), 2.0f);
         std::string head = farm_stage_.empty() ? std::string("Working…") : farm_stage_;
-        text_v(canvas_, trunc(head, st_rc.w() - 48.0f, 11.4f, 600), st_rc.l + 36.0f, st_rc.t + 22.0f, st_rc.w() - 48.0f,
+        text_v(canvas_, trunc(head, st_rc.w() - 48.0f, 11.4f, 600), st_rc.l + 36.0f, top + 8.0f, st_rc.w() - 48.0f,
                11.4f, 600, "Segoe UI", rgba(col::kText));
         std::string l2 = "Cycle " + std::to_string(farm_cycle_) + "  ·  " + std::to_string(farm_created_) +
                          " new ID(s) saved this run";
         l2 += farm_target_ > 0 ? "  ·  target " + std::to_string(farm_target_) : std::string("  ·  until stopped");
-        text_v(canvas_, l2, st_rc.l + 36.0f, st_rc.t + 42.0f, st_rc.w() - 48.0f, 9.8f, 400, "Segoe UI",
+        text_v(canvas_, l2, st_rc.l + 36.0f, top + 28.0f, st_rc.w() - 48.0f, 9.8f, 400, "Segoe UI",
                rgba(col::kMuted));
-        TextStyle hst = mk(9.6f, 400, "Segoe UI");
-        hst.line_height = 14.2f;
-        canvas_.draw_wrapped(
-            "Each cycle: verified backup → reset guest → open the game → wait for the new guest ID → save it to the "
-            "folder. Keep the emulator connected.",
-            st_rc.l + 36.0f, st_rc.t + 60.0f, st_rc.w() - 48.0f, 52.0f, hst, rgba(col::kMuted), true);
+        canvas_.draw_wrapped(run_hint, st_rc.l + 36.0f, top + 42.0f, st_rc.w() - 48.0f, head_h, note_st,
+                             rgba(col::kMuted), true);
         draw_folder_line();
     } else if (!farm_error_.empty()) {
         canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kError, 0.09f));
         canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kError, 0.32f), 1.0f);
-        canvas_.draw_glyph(L"\uE783", Rect{st_rc.l + 12.0f, st_rc.t + 12.0f, st_rc.l + 28.0f, st_rc.t + 28.0f},
-                           rgba(0xE57A7E), 9.5f);
-        TextStyle est = mk(10.6f, 400, "Segoe UI");
-        est.line_height = 15.4f;
-        canvas_.draw_wrapped(farm_error_, st_rc.l + 36.0f, st_rc.t + 11.0f, st_rc.w() - 48.0f, st_rc.h() - 72.0f, est,
+        canvas_.draw_glyph(L"\uE783", Rect{st_rc.l + 12.0f, top, st_rc.l + 28.0f, top + 16.0f}, rgba(0xE57A7E), 9.5f);
+        canvas_.draw_wrapped(farm_error_, st_rc.l + 36.0f, top, st_rc.w() - 48.0f, head_h + 20.0f, err_st,
                              rgba(0xF0A9A5), true);
         draw_folder_line();
     } else {
@@ -901,14 +918,10 @@ void AppUi::Impl::draw_modal_farm(const Rect& p) {
         canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kBorderSoft), 1.0f);
         std::string head = "Saved guest IDs: " + std::to_string(farm_total_saved_);
         if (!farm_last_uid_.empty()) head += "  ·  last created " + farm_last_uid_;
-        text_v(canvas_, trunc(head, st_rc.w() - 24.0f, 11.4f, 600), st_rc.l + 12.0f, st_rc.t + 18.0f, st_rc.w() - 24.0f,
+        text_v(canvas_, trunc(head, st_rc.w() - 24.0f, 11.4f, 600), st_rc.l + 12.0f, top + 8.0f, st_rc.w() - 24.0f,
                11.4f, 600, "Segoe UI", rgba(col::kText));
-        TextStyle hst = mk(9.9f, 400, "Segoe UI");
-        hst.line_height = 14.5f;
-        canvas_.draw_wrapped(
-            "Every cycle takes a verified backup, resets the guest, opens the game and waits for the new guest ID, "
-            "then saves it to the folder below. The Android ID is never changed.",
-            st_rc.l + 12.0f, st_rc.t + 34.0f, st_rc.w() - 24.0f, 66.0f, hst, rgba(col::kMuted), true);
+        canvas_.draw_wrapped(idle_hint, st_rc.l + 12.0f, top + 24.0f, st_rc.w() - 24.0f, head_h, note_st,
+                             rgba(col::kMuted), true);
         draw_folder_line();
     }
 

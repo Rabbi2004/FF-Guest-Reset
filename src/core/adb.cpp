@@ -152,7 +152,20 @@ Adb::Result Adb::push(const std::string& serial, const std::filesystem::path& lo
     return run({"-s", serial, "push", path_utf8(local), remote}, timeout_ms);
 }
 
+// True when FFGR_OFFLINE asks for a device-free session. The value is read as a
+// plain flag: empty / "0" / "false" / "no" / "off" mean "not offline".
+bool offline_mode() {
+    auto v = get_env("FFGR_OFFLINE");
+    if (!v) return false;
+    std::string s = to_lower(trim(*v));
+    return !s.empty() && s != "0" && s != "false" && s != "no" && s != "off";
+}
+
 std::optional<std::string> find_adb() {
+    // Safety/QA switch: report "no adb" so the whole app stays device-free. The
+    // environment overrides are deliberately skipped too — auto-discovery would
+    // otherwise still find the emulator's HD-Adb next to its running process.
+    if (offline_mode()) return std::nullopt;
     for (const char* env_name : {"FFGR_ADB", "FFG_ADB"}) {
         if (auto v = get_env(env_name); v && !v->empty()) {
             fs::path p = path_from_utf8(*v);
@@ -1126,7 +1139,9 @@ std::shared_ptr<Device> FFManager::connect() {
     error.clear();
     adb_path = find_adb();
     if (!adb_path) {
-        error = "adb not found - is MSI App Player / BlueStacks running?";
+        error = offline_mode()
+                    ? "Offline mode (FFGR_OFFLINE) - the emulator will not be touched"
+                    : "adb not found - is MSI App Player / BlueStacks running?";
         adb_.reset();
         device.reset();
         return nullptr;

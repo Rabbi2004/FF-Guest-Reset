@@ -193,6 +193,8 @@ Default folder: `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` (override with
   runs.
 - **Not verified against MSI App Player yet** — this feature was built without access
   to the emulator; auto-tap coordinates and timings may need tuning on your setup.
+- The dialog UI is screenshot-tested offline with `tools\qa_farm.ps1`, which runs the
+  test build with `FFGR_OFFLINE=1` so the emulator is never contacted.
 
 ---
 
@@ -518,7 +520,8 @@ Link line (inside the script): `-municode -mwindows -static -static-libgcc
   manifest building/verification (including tampered files), backup scanning
   (verified + legacy, including saved guest passwords), old-guest validation
   (game/UID/password matching), guest-farm saving (CSV escaping, de-duplication,
-  folder override), `wm size` parsing and utility helpers. 215 checks.
+  folder override), `wm size` parsing, `FFGR_OFFLINE` device lockout and utility
+  helpers. 221 checks.
 - **GUI/E2E** (manual or scripted): run the test build with isolated folders via the
   environment variables below, exercise Refresh, toggles, Settings (typing a URL,
   validation error, save), confirm dialog, guest reset against a rooted emulator
@@ -538,6 +541,7 @@ Link line (inside the script): `-municode -mwindows -static -static-libgcc
 | `FFGR_GUEST_IDS_DIR` | Guest IDs folder for the Guest Farm (overrides the setting). |
 | `FFGR_UPDATE_URL` | Update feed URL (overrides the setting; set it to empty to disable checks). |
 | `FFGR_ADB` | Path to a specific `adb.exe` / `HD-Adb.exe`. |
+| `FFGR_OFFLINE` | `1` disables every emulator connection (adb is reported as missing) — use it to inspect the UI without touching a running emulator. |
 
 ### Embedding the default feed URL
 

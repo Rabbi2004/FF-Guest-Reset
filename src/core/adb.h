@@ -141,6 +141,9 @@ private:
 
 std::optional<std::string> find_adb();
 
+// True when FFGR_OFFLINE disables every emulator connection (UI-only runs).
+bool offline_mode();
+
 // ---------------------------------------------------------------- Device ----
 class Device {
 public:

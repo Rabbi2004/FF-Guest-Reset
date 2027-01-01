@@ -495,6 +495,23 @@ static void test_wm_size_parser() {
     CHECK_EQ(bad.second, 0);
 }
 
+// FFGR_OFFLINE must make the emulator unreachable even on a machine that has an
+// emulator installed, so a UI-only run can never reset a live account.
+static void test_offline_mode() {
+    _putenv_s("FFGR_OFFLINE", "");
+    CHECK(!offline_mode());
+    _putenv_s("FFGR_OFFLINE", "0");
+    CHECK(!offline_mode());
+    _putenv_s("FFGR_OFFLINE", "false");
+    CHECK(!offline_mode());
+    _putenv_s("FFGR_OFFLINE", "off");
+    CHECK(!offline_mode());
+    _putenv_s("FFGR_OFFLINE", "1");
+    CHECK(offline_mode());
+    CHECK(!find_adb().has_value());
+    _putenv_s("FFGR_OFFLINE", "");
+}
+
 #include "core/weather.h"
 static void test_weather_solar() {
     // Solar model: Rajshahi late-December sunrise ~06:50, sunset ~17:40 local.
@@ -586,6 +603,7 @@ int main(int argc, char** argv) {
     test_helpers();
     test_farm_saving();
     test_wm_size_parser();
+    test_offline_mode();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
