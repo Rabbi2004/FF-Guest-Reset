@@ -209,10 +209,10 @@ name it belongs to, so ID and configuration can always be matched.
   runs.
 - The game never tells the app which screen it is on, so naming is a run of timed taps
   at measured screen positions. The proof screenshot next to each ID is how you confirm
-  a name really landed; adjust the positions if it does not. It is taken right after the
-  welcome dialog because a fresh account then cascades Newbie Corner and Awesome Rewards
-  popups that cover the name badge in the top-left corner — if a proof shows a popup
-  instead of the badge, the name is still whatever the log line reported.
+  a name really landed; adjust the positions if it does not. It is captured while the
+  welcome dialog is still open — that dialog sits in the middle, so the name badge in the
+  top-left corner is readable, whereas the Newbie Corner and Awesome Rewards popups that
+  follow it cover the badge within a second or two.
 - The character card in **Newbie Preset** is a toggle, not a claim button: tapping a
   character that is already equipped unequips it. That is why the farm does not tap
   there — every fresh guest ships with Maxim, **Dimitri**, Thiva and Sonia granted and
