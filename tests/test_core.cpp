@@ -9,6 +9,7 @@
 #include "core/backup.h"
 #include "core/config.h"
 #include "core/crypto.h"
+#include "core/farm.h"
 #include "core/json.h"
 #include "core/updater.h"
 #include "core/util.h"
@@ -384,6 +385,25 @@ static void test_config() {
     CHECK(text && text->find("window_width") == std::string::npos);
     CHECK(text && text->find("window_height") == std::string::npos);
 
+    // Guest farm settings round-trip through config.json.
+    AppConfig fc = AppConfig::defaults();
+    CHECK_EQ(fc.farm_count, 3);
+    CHECK(fc.farm_auto_tap);
+    fc.guest_ids_dir = "C:\\ids";
+    fc.farm_count = 7;
+    fc.farm_auto_tap = false;
+    fc.farm_tap_x = 42.5;
+    fc.farm_tap_y = 77.0;
+    fc.farm_game = 1;
+    CHECK(fc.save());
+    AppConfig fl = AppConfig::load();
+    CHECK_EQ(fl.guest_ids_dir, std::string("C:\\ids"));
+    CHECK_EQ(fl.farm_count, 7);
+    CHECK(!fl.farm_auto_tap);
+    CHECK(fl.farm_tap_x > 42.49 && fl.farm_tap_x < 42.51);
+    CHECK(fl.farm_tap_y > 76.99 && fl.farm_tap_y < 77.01);
+    CHECK_EQ(fl.farm_game, 1);
+
 #ifdef _WIN32
     _putenv_s("FFGR_CONFIG_DIR", "");
 #else
@@ -401,6 +421,78 @@ static void test_helpers() {
     CHECK_EQ(u[14], '4');
     CHECK_EQ(sanitize_component("a/b:c*?"), std::string("a_b_c__"));
     CHECK(is_valid_version(current_version()));
+}
+
+static void test_farm_saving() {
+    // CSV escaping and row formatting.
+    CHECK_EQ(csv_escape("plain"), std::string("plain"));
+    CHECK_EQ(csv_escape("a,b"), std::string("\"a,b\""));
+    CHECK_EQ(csv_escape("say \"hi\""), std::string("\"say \"\"hi\"\"\""));
+    FarmedGuest g;
+    g.uid = "8625834874";
+    g.password = "pw123";
+    g.openid = "abc123";
+    g.package = "com.dts.freefiremax";
+    g.app_name = "Free Fire MAX";
+    g.created_at = "2026-12-28 10:00:00";
+    CHECK_EQ(guest_csv_row(g), std::string("8625834874,pw123,abc123,com.dts.freefiremax,Free Fire MAX,2026-12-28 10:00:00"));
+
+    fs::path dir = fs::path(exe_dir()) / L"test_farm_tmp";
+    remove_all_quiet(dir);
+    std::string err;
+    CHECK(save_farmed_guest(dir, g, &err) == GuestSaveStatus::Saved);
+    CHECK(file_exists(dir / L"guest_ids.csv"));
+    CHECK(file_exists(dir / L"guest_8625834874.txt"));
+    auto info = read_file_text(dir / L"guest_8625834874.txt");
+    CHECK(info && info->find("guest_uid: 8625834874") != std::string::npos);
+    CHECK(info && info->find("guest_password: pw123") != std::string::npos);
+
+    // Same UID again is a duplicate and is not appended twice.
+    CHECK(save_farmed_guest(dir, g, &err) == GuestSaveStatus::Duplicate);
+    auto loaded = load_farmed_guests(dir);
+    CHECK_EQ(loaded.size(), 1u);
+    if (loaded.size() == 1) {
+        CHECK_EQ(loaded[0].uid, g.uid);
+        CHECK_EQ(loaded[0].password, g.password);
+        CHECK_EQ(loaded[0].openid, g.openid);
+        CHECK_EQ(loaded[0].package, g.package);
+        CHECK_EQ(loaded[0].app_name, g.app_name);
+        CHECK_EQ(loaded[0].created_at, g.created_at);
+    }
+
+    // Second guest, with a comma in the name to exercise CSV quoting.
+    FarmedGuest g2 = g;
+    g2.uid = "8625834875";
+    g2.app_name = "Free Fire, MAX";
+    CHECK(save_farmed_guest(dir, g2, &err) == GuestSaveStatus::Saved);
+    loaded = load_farmed_guests(dir);
+    CHECK_EQ(loaded.size(), 2u);
+    if (loaded.size() == 2) CHECK_EQ(loaded[1].app_name, std::string("Free Fire, MAX"));
+
+    // Invalid UIDs are rejected.
+    FarmedGuest bad = g;
+    bad.uid = "12ab";
+    CHECK(save_farmed_guest(dir, bad, &err) == GuestSaveStatus::Error);
+    bad.uid.clear();
+    CHECK(save_farmed_guest(dir, bad, &err) == GuestSaveStatus::Error);
+
+    // effective_guest_ids_dir honours FFGR_GUEST_IDS_DIR.
+    _putenv_s("FFGR_GUEST_IDS_DIR", path_utf8(dir).c_str());
+    CHECK(effective_guest_ids_dir(AppConfig::defaults()) == dir);
+    _putenv_s("FFGR_GUEST_IDS_DIR", "");
+    remove_all_quiet(dir);
+}
+
+static void test_wm_size_parser() {
+    auto p = Device::parse_wm_size("Physical size: 1080x1920\n");
+    CHECK_EQ(p.first, 1080);
+    CHECK_EQ(p.second, 1920);
+    auto o = Device::parse_wm_size("Physical size: 1080x1920\nOverride size: 1920x1080\n");
+    CHECK_EQ(o.first, 1920);
+    CHECK_EQ(o.second, 1080);
+    auto bad = Device::parse_wm_size("");
+    CHECK_EQ(bad.first, 0);
+    CHECK_EQ(bad.second, 0);
 }
 
 #include "core/weather.h"
@@ -492,6 +584,8 @@ int main(int argc, char** argv) {
     test_device_parsers();
     test_config();
     test_helpers();
+    test_farm_saving();
+    test_wm_size_parser();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

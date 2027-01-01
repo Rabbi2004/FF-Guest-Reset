@@ -123,7 +123,7 @@ void AppUi::Impl::draw_all() {
     const float y0 = kTitleH + bh + 10.0f;
     const float hero_h = 28.0f;
     const float cards_h = 150.0f;
-    const float options_h = 46.0f;
+    const float options_h = 86.0f;
     const float hero_y = y0;
     const float cards_y = hero_y + hero_h + 8.0f;
     const float options_y = cards_y + cards_h + 8.0f;

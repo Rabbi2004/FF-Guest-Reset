@@ -26,6 +26,7 @@
 #include "core/adb.h"
 #include "core/backup.h"
 #include "core/config.h"
+#include "core/farm.h"
 #include "core/updater.h"
 #include "core/util.h"
 #include "core/weather.h"
@@ -103,6 +104,7 @@ enum : int {
     ID_BANNER_INSTALL,
     ID_BANNER_OPEN,
     ID_BANNER_CLOSE,
+    ID_OPEN_FARM,
     ID_MODAL_BACKDROP = 100,
     ID_CONFIRM_CANCEL,
     ID_CONFIRM_OK,
@@ -125,6 +127,17 @@ enum : int {
     ID_UPDATES_INSTALL,
     ID_UPDATES_CANCEL_DOWNLOAD,
     ID_UPDATES_OPEN_SETTINGS,
+    // Guest Farm dialog
+    ID_FARM_CLOSE,
+    ID_FARM_START,
+    ID_FARM_STOP,
+    ID_FARM_OPEN_FOLDER,
+    ID_FARM_GAME_FFMAX,
+    ID_FARM_GAME_FF,
+    ID_FARM_AUTOTAP,
+    ID_FARM_COUNT,
+    ID_FARM_TAP_X,
+    ID_FARM_TAP_Y,
     // Must stay clear of the ids above: rows occupy OLD_ROW + [0..99].
     ID_SETTINGS_OLD_ROW = 400,
 };
@@ -291,7 +304,10 @@ struct Ev {
         UpdateProgress,
         UpdateDownload,
         OldLoginStage,
-        OldLoginDone
+        OldLoginDone,
+        FarmStage,
+        FarmGuest,
+        FarmDone
     };
     Type type = Type::Log;
 
@@ -339,6 +355,13 @@ struct Ev {
     bool dl_ok = false, dl_cancelled = false;
     std::string dl_err;
     fs::path dl_path;
+
+    // guest farm
+    int farm_cycle = 0;
+    int farm_saved = 0;
+    bool farm_cancelled = false;
+    bool farm_duplicate = false;
+    std::string farm_path;
 };
 
 struct EventBus {
@@ -374,7 +397,7 @@ inline Ev log_ev(const std::string& level, const std::string& msg) {
 // ----------------------------------------------------------------------------
 struct AppUi::Impl {
     enum class UpdState { Idle, Checking, UpToDate, Available, NotConfigured, Error, Downloading };
-    enum class Modal { None, Confirm, Settings, Updates };
+    enum class Modal { None, Confirm, Settings, Updates, Farm };
 
     struct CardUi {
         bool installed = false;
@@ -443,7 +466,8 @@ struct AppUi::Impl {
     bool refreshed_ok_once_ = false;
 
     std::shared_ptr<EventBus> bus_ = std::make_shared<EventBus>();
-    std::thread connect_thread_, scan_thread_, reset_thread_, post_thread_, net_thread_, old_login_thread_;
+    std::thread connect_thread_, scan_thread_, reset_thread_, post_thread_, net_thread_, old_login_thread_,
+        farm_thread_;
 
     // ---- reset
     int busy_idx_ = -1;
@@ -460,6 +484,21 @@ struct AppUi::Impl {
     bool watch_active_ = false;
     bool watch_for_old_login_ = false;
     std::string watch_for_old_uid_;
+
+    // ---- guest farm (automatic guest ID creation)
+    bool farm_running_ = false;
+    std::shared_ptr<std::atomic_bool> farm_cancel_;
+    int farm_idx_ = 0;
+    int farm_cycle_ = 0;
+    int farm_target_ = 0;
+    int farm_created_ = 0;
+    int farm_total_saved_ = 0;
+    std::string farm_stage_;
+    std::string farm_last_uid_;
+    std::string farm_error_;
+    bool farm_auto_tap_ = true;
+    int farm_game_sel_ = 0;
+    std::string farm_count_str_, farm_tap_x_str_, farm_tap_y_str_;
 
     // ---- activity log
     std::vector<LogEntry> log_;
@@ -508,8 +547,8 @@ struct AppUi::Impl {
     bool set_auto_check_ = true, set_auto_open_ = true, set_rotate_ = false;
     int set_focus_ = 0;
     size_t set_caret_ = 0;
-    Rect input_rect_[4];
-    float input_scroll_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    Rect input_rect_[7];
+    float input_scroll_[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     wchar_t high_surrogate_ = 0;
     bool set_sel_all_ = false;
 
@@ -572,6 +611,9 @@ struct AppUi::Impl {
     void on_update_download(const Ev& e);
     void on_old_login_stage(const Ev& e);
     void on_old_login_done(const Ev& e);
+    void on_farm_stage(const Ev& e);
+    void on_farm_guest(const Ev& e);
+    void on_farm_done(const Ev& e);
 
     void start_connect();
     void start_scan();
@@ -583,6 +625,12 @@ struct AppUi::Impl {
     void cancel_download();
     void request_inject(int idx);
     void request_old_login();
+    void open_farm_modal();
+    void start_farm();
+    void stop_farm();
+    void open_guest_ids_folder();
+    void refresh_farm_total();
+    bool farm_active() const { return farm_running_; }
     void refresh_old_list();
     void select_old_row(int index);
     bool old_login_active() const { return old_busy_ || (watch_active_ && watch_for_old_login_); }
@@ -639,6 +687,7 @@ struct AppUi::Impl {
     void draw_modal_confirm(const Rect& p);
     void draw_modal_settings(const Rect& p);
     void draw_modal_updates(const Rect& p);
+    void draw_modal_farm(const Rect& p);
     void draw_splash();
     void draw_splash_weather(const ffg::WeatherSnapshot& wx, float cloud, float rain_amt, float fog_amt, float grey,
                              float night, float dayl, float horizon_y);

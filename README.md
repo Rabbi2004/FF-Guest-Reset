@@ -48,6 +48,10 @@ a verified pre-reset backup system and signed online auto-updates.
   UID and password, and the EXE restores that guest profile on the emulator and opens
   the game logged in as that old guest ID. The current guest is backed up first, so
   switching back is always possible.
+- **Guest Farm** — automatically create new guest IDs one after another: each cycle
+  backs up the current guest, resets it, opens the game, auto-taps the Guest login
+  spot until the new guest ID appears, and saves every new ID to a folder
+  (`%USERPROFILE%\FF_Guest_Reset_Guest_IDs\guest_ids.csv` + `guest_<uid>.txt`).
 - **Custom logos** — drop PNG files into `resources\` to brand the EXE icon, title bar,
   both game cards and the update banner / update dialog (drawn artwork is used as a
   fallback when a file is absent).
@@ -138,6 +142,57 @@ a verified pre-reset backup system and signed online auto-updates.
   keeps working normally and Refresh picks up the new ID.
 - Use this tool only on your own emulator/device. You are responsible for complying
   with Garena's Terms of Service.
+
+---
+
+## Guest Farm
+
+Click **Guest Farm** in the options strip (the full-width row under the two toggles) to
+open the Guest Farm dialog. It creates new guest IDs automatically, one after another,
+and saves every new ID to a folder.
+
+Dialog options:
+
+| Field | Meaning |
+| --- | --- |
+| Game to farm | Free Fire MAX or Free Fire. |
+| Guest IDs to create | How many new guest IDs to create (`0` = keep going until you press Stop). |
+| Auto-tap the Guest login button | While waiting for the new guest ID, tap the login screen at the marked spot (using `adb shell input tap`) so the game creates the guest account. |
+| Tap X (% width) / Tap Y (% height) | Position of the **Guest** button on the game's login screen as a percentage of the emulator screen (defaults 50 % × 84 %). |
+| Open folder | Opens the folder where farmed IDs are saved. |
+
+Each cycle:
+
+1. Takes a verified backup of the current guest (same as a normal reset).
+2. Resets the guest identity (Android ID is never changed; GAID only if enabled).
+3. Opens the game and polls for the new guest ID for up to 150 s.
+4. With auto-tap on, taps the configured spot every 5 s (starting 22 s after launch).
+5. Writes the new guest ID to the folder and starts the next cycle.
+
+Farmed IDs are validated as digits-only and de-duplicated against the CSV.
+
+### Guest ID folder layout
+
+Default folder: `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` (override with
+`FFGR_GUEST_IDS_DIR` or the `guest_ids_dir` config key).
+
+```
+<Guest IDs folder>\
+  guest_ids.csv          one row per guest: uid,password,openid,package,app_name,created_at
+  guest_<uid>.txt        readable copy: guest_uid, guest_password, openid, package, game, created_at
+```
+
+### Notes
+
+- The tap spot depends on the emulator resolution, game version and login screen
+  layout. If a cycle times out, adjust **Tap X / Tap Y** (for example take a
+  screenshot with `adb exec-out screencap -p > screen.png` and measure the Guest
+  button position) and try again.
+- Stop the farm with **Stop farm** in the dialog; the current step finishes first.
+  Other actions (Reset, Refresh, Old Guest login, updates) are blocked while the farm
+  runs.
+- **Not verified against MSI App Player yet** — this feature was built without access
+  to the emulator; auto-tap coordinates and timings may need tuning on your setup.
 
 ---
 
@@ -240,6 +295,11 @@ Configuration file: `%APPDATA%\FFGuestReset\config.json`
 | `auto_check_updates` | `true` | Check for updates at startup. |
 | `auto_open_game` | `true` | Open the game and watch for the new guest ID. |
 | `rotate_gaid` | `false` | Optional: rotate the Google Advertising ID (GAID) on reset. The Android ID is never changed. Configs older than v4 are migrated with rotation forced off. |
+| `guest_ids_dir` | `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` | Folder for farmed guest IDs. Empty = default. |
+| `farm_count` | `3` | Guest IDs to create per farm run (0 = until stopped). |
+| `farm_auto_tap` | `true` | Tap the Guest login spot while waiting for the new guest ID. |
+| `farm_tap_x` / `farm_tap_y` | `50` / `84` | Tap position as % of the emulator screen width / height. |
+| `farm_game` | `0` | Game to farm: `0` = Free Fire MAX, `1` = Free Fire. |
 | `config_version` | `5` | Config format version (written on save). Older configs are migrated automatically; v5 dropped the saved window size because the window is now fixed. |
 | `dismissed_updates` | `[]` | Legacy list kept for config compatibility — the update popup can no longer be hidden permanently. |
 
@@ -457,7 +517,8 @@ Link line (inside the script): `-municode -mwindows -static -static-libgcc
   parsing + signature rejection, version compare, update URL policy, backup
   manifest building/verification (including tampered files), backup scanning
   (verified + legacy, including saved guest passwords), old-guest validation
-  (game/UID/password matching) and utility helpers. 146 checks.
+  (game/UID/password matching), guest-farm saving (CSV escaping, de-duplication,
+  folder override), `wm size` parsing and utility helpers. 215 checks.
 - **GUI/E2E** (manual or scripted): run the test build with isolated folders via the
   environment variables below, exercise Refresh, toggles, Settings (typing a URL,
   validation error, save), confirm dialog, guest reset against a rooted emulator
@@ -474,6 +535,7 @@ Link line (inside the script): `-municode -mwindows -static -static-libgcc
 | `FFGR_CONFIG_DIR` | Folder for `config.json` (default `%APPDATA%\FFGuestReset`). |
 | `FFGR_DATA_DIR` | App data folder for `updates\` and `update.log` (default `%LOCALAPPDATA%\FFGuestReset`). |
 | `FFGR_BACKUP_DIR` | Backup folder (overrides the setting). |
+| `FFGR_GUEST_IDS_DIR` | Guest IDs folder for the Guest Farm (overrides the setting). |
 | `FFGR_UPDATE_URL` | Update feed URL (overrides the setting; set it to empty to disable checks). |
 | `FFGR_ADB` | Path to a specific `adb.exe` / `HD-Adb.exe`. |
 
@@ -513,11 +575,13 @@ FF_Guest_Reset\
     main.cpp                  wWinMain: DPI awareness, --apply-update helper mode, UI startup
     core\
       adb.*                   adb.exe discovery, emulator/device connect, root shell, app info,
-                              package reset steps, GAID rotation (Android ID is never changed), guest ID watching
+                              package reset steps, GAID rotation (Android ID is never changed), guest ID watching,
+                              screen-size detection and tap automation
       backup.*                backup folder naming, manifest/info writing, SHA-256 verification,
                               backup scanning (verified + legacy)
       config.*                AppConfig load/save, paths, env overrides, update URL validation
       crypto.*                SHA-256/HMAC (BCrypt), base64, hex, ECDSA P-256 verify/sign helpers
+      farm.*                  guest farm persistence: guest_ids.csv + guest_<uid>.txt, de-duplication
       json.*                  small JSON parser/serializer
       process.*               child process spawning, pipe helpers, module paths
       updater.*               update manifest parsing + signature check, WinHTTP GET/download,
@@ -528,10 +592,10 @@ FF_Guest_Reset\
     ui\
       app_ui.*                window class, message loop, input (mouse/keyboard/clipboard), paint
       app_impl.h              shared UI state + helpers
-      app_core.cpp            background workers, event pump, reset/update/scan orchestration
+      app_core.cpp            background workers, event pump, reset/update/scan/farm orchestration
       app_draw.cpp            frame, title bar, banner, hero, footer, buttons, toggles, toast
-      app_cards.cpp           game cards, options row, activity log
-      app_modal.cpp           confirm, settings and updates dialogs
+      app_cards.cpp           game cards, options row (Guest Farm bar), activity log
+      app_modal.cpp           confirm, settings, updates and guest farm dialogs
       d2d_util.*              Direct2D/DirectWrite canvas wrapper and helpers
   resources\
     app.rc                    resource script (icon, manifest, VERSIONINFO, logo RCDATA)

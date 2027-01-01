@@ -232,8 +232,10 @@ void AppUi::Impl::draw_options(float x, float y, float w, float h) {
     Rect rc{x, y, x + w, y + h};
     canvas_.fill_rrect(rc, 10.0f, rgba(0x161A20));
     canvas_.stroke_rrect(rc, 10.0f, rgba(col::kBorder), 1.0f);
+
+    const float row1_h = 44.0f;
     float mid = x + w * 0.5f;
-    canvas_.draw_line(mid, y + 11.0f, mid, y + h - 11.0f, rgba(col::kBorderSoft), 1.0f);
+    canvas_.draw_line(mid, y + 11.0f, mid, y + row1_h - 11.0f, rgba(col::kBorderSoft), 1.0f);
 
     struct Opt {
         int id;
@@ -248,9 +250,9 @@ void AppUi::Impl::draw_options(float x, float y, float w, float h) {
         {ID_TOGGLE_ROTATE, mid, x + w, "Rotate advertising ID (GAID)", "Android ID is never changed by a reset",
          cfg_.rotate_gaid},
     };
-    float cy = rc.cy();
+    const float cy = y + row1_h * 0.5f;
     for (const auto& o : opts) {
-        Rect hov{o.l + 4.0f, rc.t + 4.0f, o.r - 4.0f, rc.b - 4.0f};
+        Rect hov{o.l + 4.0f, y + 4.0f, o.r - 4.0f, y + row1_h - 4.0f};
         float hv = hover_val(o.id);
         canvas_.fill_rrect(hov, 8.0f, rgba(0xFFFFFF, 0.04f * hv));
         float pad = 14.0f;
@@ -262,6 +264,60 @@ void AppUi::Impl::draw_options(float x, float y, float w, float h) {
         draw_toggle(o.id, sw_x, cy, o.on, col::kGold);
         regions_.push_back({o.id, hov});
     }
+
+    // ---- Row 2: Guest Farm bar.
+    canvas_.draw_line(x + 1.0f, y + row1_h + 0.5f, x + w - 1.0f, y + row1_h + 0.5f, rgba(col::kBorderSoft), 1.0f);
+    Rect fr{x + 4.0f, y + row1_h + 3.0f, x + w - 4.0f, y + h - 3.0f};
+    const float fhv = hover_val(ID_OPEN_FARM);
+    canvas_.fill_rrect(fr, 8.0f, rgba(0xFFFFFF, 0.04f * fhv));
+    canvas_.stroke_rrect(fr, 8.0f, rgba(col::kGold, 0.34f * fhv), 1.0f);
+    draw_hover_fx(ID_OPEN_FARM, fr, 8.0f);
+
+    const bool running = farm_running_;
+    Rect tile{fr.l + 11.0f, fr.cy() - 12.0f, fr.l + 35.0f, fr.cy() + 12.0f};
+    canvas_.fill_rrect(tile, 7.0f, rgba(running ? col::kGreen : col::kGold, 0.15f));
+    canvas_.stroke_rrect(tile, 7.0f, rgba(running ? col::kGreen : col::kGold, 0.36f), 1.0f);
+    if (running) {
+        float ang = static_cast<float>(std::fmod(now_ * 300.0, 360.0));
+        canvas_.draw_spinner(tile.cx(), tile.cy(), 7.0f, ang, rgba(0x2A3039), rgba(col::kGreenHi), 2.0f);
+    } else {
+        canvas_.draw_glyph(L"\uE77B", tile, rgba(col::kGold), 11.5f);
+    }
+
+    auto fit_end = [&](const std::string& s, float maxw, float size, int weight) -> std::string {
+        TextStyle st = mk(size, weight, "Segoe UI");
+        if (canvas_.measure_text_width(s, st) <= maxw) return s;
+        size_t keep = s.size();
+        while (keep > 12 && canvas_.measure_text_width(ellipsize_end(s, keep), st) > maxw) keep -= 3;
+        return ellipsize_end(s, keep);
+    };
+
+    const std::string chip = running ? "View" : "Open";
+    const float chip_font = 10.2f;
+    const float chip_w = 11.0f + tw(canvas_, chip, chip_font, 600, "Segoe UI") + 11.0f;
+    Rect chip_rc{fr.r - 10.0f - chip_w, fr.cy() - 11.0f, fr.r - 10.0f, fr.cy() + 11.0f};
+    canvas_.fill_rrect(chip_rc, 6.0f, rgba(col::kGold, 0.10f + 0.08f * fhv));
+    canvas_.stroke_rrect(chip_rc, 6.0f, rgba(col::kGold, 0.30f + 0.25f * fhv), 1.0f);
+    text_v(canvas_, chip, chip_rc.l, chip_rc.cy(), chip_rc.w(), chip_font, 600, "Segoe UI",
+           mix(rgba(col::kGoldHi), rgba(0xFFFFFF), 0.35f * fhv), Align::Center);
+
+    const float tx = tile.r + 10.0f;
+    const float text_w = std::max(60.0f, chip_rc.l - 10.0f - tx);
+    std::string title = running ? "Guest Farm \xE2\x80\x94 running" : "Guest Farm";
+    std::string sub;
+    if (running) {
+        sub = farm_stage_.empty() ? std::string("Working\xE2\x80\xA6") : farm_stage_;
+    } else if (farm_total_saved_ > 0) {
+        sub = "Create guest IDs automatically \xC2\xB7 " + std::to_string(farm_total_saved_) + " saved";
+        if (!farm_last_uid_.empty()) sub += " \xC2\xB7 last " + farm_last_uid_;
+    } else {
+        sub = "Create Free Fire guest IDs automatically and save them to a folder";
+    }
+    text_v(canvas_, title, tx, fr.cy() - 7.0f, text_w, 11.4f, 600, "Segoe UI", rgba(col::kText));
+    text_v(canvas_, fit_end(sub, text_w, 9.8f, 400), tx, fr.cy() + 8.0f, text_w, 9.8f, 400, "Segoe UI",
+           rgba(col::kMuted));
+
+    regions_.push_back({ID_OPEN_FARM, fr});
 }
 
 // ============================================================================

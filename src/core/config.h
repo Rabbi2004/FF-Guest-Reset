@@ -21,6 +21,13 @@ struct AppConfig {
     bool auto_open_game = true;                  // launch game after reset + watch
     bool rotate_gaid = false;                    // opt-in: rotate Google Advertising ID (Android ID is never changed)
     std::vector<std::string> dismissed_updates;  // versions whose banner was dismissed
+    // Guest Farm: automatically create guest IDs one by one and save them to a folder.
+    std::string guest_ids_dir;                   // folder for farmed guest IDs (empty = default)
+    int farm_count = 3;                          // guest IDs per run; 0 = keep going until stopped
+    bool farm_auto_tap = true;                   // tap the Guest login spot while waiting
+    double farm_tap_x = 50.0;                    // tap X as % of screen width
+    double farm_tap_y = 84.0;                    // tap Y as % of screen height
+    int farm_game = 0;                           // 0 = Free Fire MAX, 1 = Free Fire
 
     static AppConfig defaults();
     static AppConfig load();
@@ -32,6 +39,8 @@ std::filesystem::path config_file();
 std::filesystem::path app_data_dir();
 std::filesystem::path default_backup_dir();
 std::filesystem::path effective_backup_dir(const AppConfig& cfg);
+std::filesystem::path default_guest_ids_dir();
+std::filesystem::path effective_guest_ids_dir(const AppConfig& cfg);
 std::string effective_update_url(const AppConfig& cfg);
 bool is_valid_update_url(std::string_view url, std::string* reason = nullptr);
 

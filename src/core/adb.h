@@ -184,6 +184,12 @@ public:
     WatchResult wait_guest_result(const std::string& pkg, const std::string& old_uid, double timeout_sec,
                                   const std::atomic_bool* cancel, double poll_sec = 2.0);
 
+    // Input automation used by the Guest Farm: taps a screen point and reports
+    // the emulator's display size (Override size wins over Physical size).
+    bool tap(int x, int y);
+    std::pair<int, int> screen_size();
+    static std::pair<int, int> parse_wm_size(const std::string& out);
+
     // Helpers exposed for tests.
     static std::vector<ExtGuestFile> parse_ext_listing(const std::string& listing);
     static std::string ext_uid(const std::string& content);

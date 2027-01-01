@@ -111,6 +111,7 @@ bool AppUi::Impl::create(HINSTANCE inst, int show_cmd, std::wstring updated_from
     }
     add_log("info", std::string("FF Guest Reset v") + current_version() + " started.");
     add_log("info", "Backup folder: " + path_utf8(backup_dir_));
+    refresh_farm_total();
 
     ShowWindow(hwnd, show_cmd == SW_HIDE ? SW_SHOWNORMAL : show_cmd);
     UpdateWindow(hwnd);
@@ -318,8 +319,9 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             int id = hit_test(mx, my);
-            bool is_input = (id == ID_SETTINGS_URL || id == ID_SETTINGS_OLD_UID || id == ID_SETTINGS_OLD_PASS);
-            if (modal_ == Modal::Settings && set_focus_ >= 1 && !is_input) {
+            bool is_input = (id == ID_SETTINGS_URL || id == ID_SETTINGS_OLD_UID || id == ID_SETTINGS_OLD_PASS ||
+                             id == ID_FARM_COUNT || id == ID_FARM_TAP_X || id == ID_FARM_TAP_Y);
+            if ((modal_ == Modal::Settings || modal_ == Modal::Farm) && set_focus_ >= 1 && !is_input) {
                 set_focus_ = 0;
                 set_sel_all_ = false;
             }
@@ -364,11 +366,12 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_KEYDOWN: {
             if (modal_ == Modal::None) {
-                if (wp == VK_F5 && busy_idx_ < 0 && !dev_.connecting && !old_login_active()) start_connect();
+                if (wp == VK_F5 && busy_idx_ < 0 && !dev_.connecting && !old_login_active() && !farm_running_)
+                    start_connect();
                 return 0;
             }
             if (wp == VK_ESCAPE) {
-                if (modal_ == Modal::Settings) {
+                if (modal_ == Modal::Settings || modal_ == Modal::Farm) {
                     set_focus_ = 0;
                     set_sel_all_ = false;
                 }
@@ -386,14 +389,20 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     else if (upd_state_ == UpdState::Error || upd_state_ == UpdState::UpToDate ||
                              upd_state_ == UpdState::NotConfigured || upd_state_ == UpdState::Idle)
                         start_update_check(true);
+                } else if (modal_ == Modal::Farm) {
+                    if (!farm_running_) start_farm();
                 }
                 return 0;
             }
-            std::string* at = modal_ == Modal::Settings ? active_text() : nullptr;
+            std::string* at = (modal_ == Modal::Settings || modal_ == Modal::Farm) ? active_text() : nullptr;
             if (at) {
                 auto clear_err = [&]() {
-                    if (set_focus_ == 1) set_error_.clear();
-                    else old_error_.clear();
+                    if (modal_ == Modal::Farm)
+                        farm_error_.clear();
+                    else if (set_focus_ == 1)
+                        set_error_.clear();
+                    else
+                        old_error_.clear();
                 };
                 bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 if (ctrl) {
@@ -479,7 +488,7 @@ LRESULT AppUi::Impl::handle_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_CHAR: {
-            std::string* at = modal_ == Modal::Settings ? active_text() : nullptr;
+            std::string* at = (modal_ == Modal::Settings || modal_ == Modal::Farm) ? active_text() : nullptr;
             if (!at) return 0;
             wchar_t ch = static_cast<wchar_t>(wp);
             if (ch < 0x20 || ch == 0x7F) return 0;
@@ -653,7 +662,7 @@ void AppUi::Impl::update_timer() {
     }
     if (!log_.empty() && now_ - log_.back().t_added < 0.40) busy = true;
 
-    if (dev_.connecting || busy_idx_ >= 0 || old_busy_ || upd_state_ == UpdState::Checking) busy = true;
+    if (dev_.connecting || busy_idx_ >= 0 || old_busy_ || farm_running_ || upd_state_ == UpdState::Checking) busy = true;
 
     // Short success bursts after a reset and when a new guest ID appears.
     for (int i = 0; i < 2; ++i) {
@@ -723,6 +732,11 @@ void AppUi::Impl::on_close() {
             kick();
             return;
         }
+        if (farm_running_) {
+            toast(2, "Guest farm in progress — stop it first");
+            kick();
+            return;
+        }
         if (modal_ == Modal::Updates && upd_state_ == UpdState::Downloading) {
             cancel_download();
             toast(2, "Cancelling the update download…");
@@ -750,6 +764,8 @@ void AppUi::Impl::copy_active(bool cut) {
         set_sel_all_ = false;
         if (set_focus_ == 1)
             set_error_.clear();
+        else if (set_focus_ >= 4 && set_focus_ <= 6)
+            farm_error_.clear();
         else
             old_error_.clear();
     }

@@ -97,6 +97,10 @@ public:
         const Json* j = find(key);
         return (j && j->is_number()) ? j->as_int() : def;
     }
+    double get_double(std::string_view key, double def = 0.0) const {
+        const Json* j = find(key);
+        return (j && j->is_number()) ? j->as_double() : def;
+    }
     uint64_t get_uint(std::string_view key, uint64_t def = 0) const {
         const Json* j = find(key);
         return (j && j->is_number()) ? j->as_uint() : def;

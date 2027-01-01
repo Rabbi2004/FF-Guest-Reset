@@ -151,6 +151,169 @@ void do_watch_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev,
     bus->post(std::move(w));
 }
 
+// Guest Farm: repeats backup -> reset -> launch -> wait for the new guest ID,
+// saves each new ID to the guest IDs folder, then starts the next cycle.
+void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_in, int idx, AppConfig cfg,
+                    FarmRunOptions opts, std::shared_ptr<std::atomic_bool> cancel) {
+    const AppDef& app = installed_apps()[idx];
+    const fs::path ids_dir = effective_guest_ids_dir(cfg);
+    auto log = [&](const std::string& level, const std::string& msg) { bus->post(log_ev(level, msg)); };
+    auto pause_ms = [&](int ms) {
+        auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until) {
+            if (cancel->load()) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    };
+    int cycle = 0;
+    int created = 0;
+    bool failed = false;
+    Ev done;
+    done.type = Ev::Type::FarmDone;
+    done.idx = idx;
+    try {
+        std::shared_ptr<Device> dev = dev_in;
+        if (!dev) {
+            FFManager mgr;
+            dev = mgr.connect();
+            if (!dev) throw CoreError(mgr.error.empty() ? "Emulator not connected" : mgr.error);
+            done.dev = dev;
+            done.serial = dev->serial();
+            done.su = dev->su();
+        }
+        auto stage = [&](int cyc, const std::string& label) {
+            Ev e;
+            e.type = Ev::Type::FarmStage;
+            e.idx = idx;
+            e.farm_cycle = cyc;
+            e.label = label;
+            bus->post(std::move(e));
+        };
+        log("info", "Guest farm started for " + app.name + " — saving new IDs to " + path_utf8(ids_dir) +
+                        (opts.target_count > 0 ? " (" + std::to_string(opts.target_count) + " to create)."
+                                               : " (until stopped)."));
+        std::pair<int, int> screen{0, 0};
+        const fs::path backups_root = effective_backup_dir(cfg);
+        while (true) {
+            if (cancel->load()) break;
+            if (opts.target_count > 0 && created >= opts.target_count) break;
+            ++cycle;
+            const std::string ctag = "Cycle " + std::to_string(cycle) + ": ";
+            stage(cycle, ctag + "backing up the current guest…");
+            dev->backup(opts.package, opts.app_name, backups_root, current_version(), log);
+            if (cancel->load()) break;
+
+            stage(cycle, ctag + "resetting the guest identity…");
+            ResetCallbacks cb;
+            cb.log = log;
+            cb.stage = [&](ResetStage, const std::string& label) { stage(cycle, ctag + label); };
+            ResetResult rr = dev->reset_guest(opts.package, cfg.rotate_gaid, cb);
+            const std::string old_uid = rr.old_guest.uid;
+            if (cancel->load()) break;
+
+            stage(cycle, ctag + "opening " + app.name + "…");
+            bool launched = false;
+            try {
+                launched = dev->launch(opts.package);
+            } catch (...) {
+            }
+            if (cancel->load()) break;
+            if (!launched) throw CoreError("Could not open " + app.name + " automatically.");
+            if (opts.auto_tap) {
+                char spot[48];
+                std::snprintf(spot, sizeof(spot), "%.0f%% × %.0f%%", opts.tap_x_pct, opts.tap_y_pct);
+                log("info", std::string("Auto-tap is on — tapping the Guest login spot (") + spot + ") every " +
+                                std::to_string(static_cast<int>(opts.tap_interval_sec + 0.5)) +
+                                " s while waiting for the new guest ID…");
+            }
+
+            // Wait for the new guest ID; while waiting, optionally tap the
+            // configured Guest-login spot so the game creates the account.
+            GuestInfo found;
+            bool got = false;
+            auto start = std::chrono::steady_clock::now();
+            double next_tap = opts.tap_first_delay_sec;
+            while (true) {
+                if (cancel->load()) break;
+                const double elapsed =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                if (elapsed >= opts.watch_timeout_sec) break;
+                GuestInfo info;
+                try {
+                    info = dev->get_guest(opts.package);
+                } catch (...) {
+                }
+                if (info.found() && (old_uid.empty() || info.uid != old_uid)) {
+                    found = info;
+                    got = true;
+                    break;
+                }
+                if (opts.auto_tap && elapsed >= next_tap) {
+                    if (screen.first <= 0 || screen.second <= 0) screen = dev->screen_size();
+                    if (screen.first > 0 && screen.second > 0) {
+                        const int tx = std::clamp(
+                            static_cast<int>(std::lround(screen.first * opts.tap_x_pct / 100.0)), 0, screen.first - 1);
+                        const int ty = std::clamp(
+                            static_cast<int>(std::lround(screen.second * opts.tap_y_pct / 100.0)), 0,
+                            screen.second - 1);
+                        dev->tap(tx, ty);
+                    }
+                    next_tap = elapsed + opts.tap_interval_sec;
+                }
+                pause_ms(static_cast<int>(std::max(0.05, opts.poll_sec) * 1000.0));
+            }
+            if (cancel->load()) break;
+            if (!got) {
+                throw CoreError("No new guest ID appeared within " +
+                                std::to_string(static_cast<int>(opts.watch_timeout_sec)) + " s (cycle " +
+                                std::to_string(cycle) + "). " +
+                                (opts.auto_tap ? "Adjust the tap position in Guest Farm settings and try again."
+                                               : "Turn on auto-tap or tap Guest in the game manually."));
+            }
+
+            FarmedGuest fg;
+            fg.uid = found.uid;
+            fg.password = found.password;
+            fg.openid = found.openid;
+            fg.package = opts.package;
+            fg.app_name = opts.app_name;
+            fg.created_at = now_local("%Y-%m-%d %H:%M:%S");
+            std::string serr;
+            const GuestSaveStatus st = save_farmed_guest(ids_dir, fg, &serr);
+            if (st == GuestSaveStatus::Error) throw CoreError("Could not save guest ID " + fg.uid + ": " + serr);
+            const bool dup = st == GuestSaveStatus::Duplicate;
+            if (dup)
+                log("warn", "Guest ID " + fg.uid + " is already saved — continuing with the next cycle.");
+            else
+                ++created;
+
+            Ev g;
+            g.type = Ev::Type::FarmGuest;
+            g.idx = idx;
+            g.farm_cycle = cycle;
+            g.farm_saved = created;
+            g.farm_duplicate = dup;
+            g.farm_path = path_utf8(ids_dir);
+            g.guest = found;
+            g.new_guest_uid = fg.uid;
+            bus->post(std::move(g));
+            log("ok", "Cycle " + std::to_string(cycle) + ": guest ID " + fg.uid +
+                          (dup ? " detected (already saved)." : " created and saved to " + path_utf8(ids_dir)));
+            if (opts.target_count > 0 && created >= opts.target_count) break;
+            pause_ms(1500);
+        }
+    } catch (const std::exception& e) {
+        failed = true;
+        done.error = e.what();
+        log("error", std::string("Guest farm stopped: ") + e.what());
+    }
+    done.ok = !failed;
+    done.farm_cancelled = cancel->load() && !failed;
+    done.farm_cycle = cycle;
+    done.farm_saved = created;
+    bus->post(std::move(done));
+}
+
 void do_scan_worker(std::shared_ptr<EventBus> bus, fs::path root) {
     Ev e;
     e.type = Ev::Type::BackupScan;
@@ -279,8 +442,10 @@ AppUi::Impl::~Impl() {
     if (bus_) bus_->hwnd.store(nullptr);
     if (watch_cancel_) watch_cancel_->store(true);
     if (net_cancel_) net_cancel_->store(true);
+    if (farm_cancel_) farm_cancel_->store(true);
     if (reset_thread_.joinable()) reset_thread_.join();
     if (old_login_thread_.joinable()) old_login_thread_.join();
+    if (farm_thread_.joinable()) farm_thread_.join();
     for (auto* t : {&connect_thread_, &scan_thread_, &net_thread_, &post_thread_})
         if (t->joinable()) t->detach();
 }
@@ -410,7 +575,7 @@ void AppUi::Impl::start_watch(int idx, const std::string& old_uid, bool for_old_
 }
 
 void AppUi::Impl::start_reset(int idx) {
-    if (busy_idx_ >= 0 || dev_.connecting || reset_running_.load() || old_login_active()) return;
+    if (busy_idx_ >= 0 || dev_.connecting || reset_running_.load() || old_login_active() || farm_running_) return;
     cancel_watch();
     if (reset_thread_.joinable()) reset_thread_.join();
     busy_idx_ = idx;
@@ -536,8 +701,9 @@ void AppUi::Impl::request_old_login() {
         kick();
         return;
     }
-    if (busy_idx_ >= 0 || reset_running_.load()) {
-        old_error_ = "Wait for the current reset to finish before logging in to an old guest ID.";
+    if (busy_idx_ >= 0 || reset_running_.load() || farm_running_) {
+        old_error_ = farm_running_ ? "Wait for the guest farm to stop before logging in to an old guest ID."
+                                   : "Wait for the current reset to finish before logging in to an old guest ID.";
         kick();
         return;
     }
@@ -565,6 +731,12 @@ void AppUi::Impl::start_download() {
     if (old_login_active()) {
         upd_error_ = "Wait for the old guest login to finish before installing an update.";
         toast(2, "Old guest login in progress — install the update afterwards");
+        kick();
+        return;
+    }
+    if (farm_running_) {
+        upd_error_ = "Wait for the guest farm to finish before installing an update.";
+        toast(2, "Guest farm in progress — install the update afterwards");
         kick();
         return;
     }
@@ -615,6 +787,9 @@ void AppUi::Impl::handle_event(const Ev& e) {
         case Ev::Type::UpdateDownload: on_update_download(e); break;
         case Ev::Type::OldLoginStage: on_old_login_stage(e); break;
         case Ev::Type::OldLoginDone: on_old_login_done(e); break;
+        case Ev::Type::FarmStage: on_farm_stage(e); break;
+        case Ev::Type::FarmGuest: on_farm_guest(e); break;
+        case Ev::Type::FarmDone: on_farm_done(e); break;
     }
 }
 
@@ -941,6 +1116,77 @@ void AppUi::Impl::on_old_login_done(const Ev& e) {
     kick();
 }
 
+// ============================================================================
+// Guest Farm events
+// ============================================================================
+void AppUi::Impl::on_farm_stage(const Ev& e) {
+    if (!farm_running_) return;
+    farm_cycle_ = e.farm_cycle;
+    farm_stage_ = e.label;
+    add_log("step", e.label);
+    kick();
+}
+
+void AppUi::Impl::on_farm_guest(const Ev& e) {
+    const int widx = e.idx == 1 ? 1 : 0;
+    const AppDef& app = installed_apps()[widx];
+    farm_last_uid_ = e.new_guest_uid.empty() ? e.guest.uid : e.new_guest_uid;
+    farm_created_ = e.farm_saved;
+    if (e.guest.found()) {
+        cards_[widx].guest = e.guest;
+        guest_changed_[widx] = mono_now();
+        reset_ok_at_[widx] = mono_now();
+    }
+    farm_error_.clear();
+    if (e.farm_duplicate) {
+        add_log("warn", app.name + ": guest ID " + farm_last_uid_ + " was already saved.");
+    } else {
+        add_log("ok", app.name + ": new guest ID created \xE2\x86\x92 " + farm_last_uid_ + " (" +
+                          std::to_string(e.farm_saved) + " saved this run)");
+        toast(1, "Guest ID " + farm_last_uid_ + " saved");
+    }
+    refresh_farm_total();
+    kick();
+}
+
+void AppUi::Impl::on_farm_done(const Ev& e) {
+    farm_running_ = false;
+    farm_cancel_.reset();
+    farm_stage_.clear();
+    if (e.cards_valid) {
+        for (int i = 0; i < 2; ++i) {
+            cards_[i].installed = e.cards[i].installed;
+            cards_[i].version = e.cards[i].version;
+            cards_[i].guest = e.cards[i].guest;
+        }
+    }
+    if (e.dev) {
+        std::lock_guard<std::mutex> lk(dev_mu_);
+        device_ = e.dev;
+        dev_.connected = true;
+        dev_.connecting = false;
+        dev_.serial = e.serial;
+        dev_.su = e.su;
+    }
+    if (!e.android_id.empty()) dev_.android_id = e.android_id;
+    const std::string saved = std::to_string(e.farm_saved);
+    if (!e.ok) {
+        farm_error_ = e.error.empty() ? "Guest farm failed." : e.error;
+        add_log("error", "Guest farm stopped: " + farm_error_);
+        toast(3, "Guest farm failed: " + ellipsize_end(farm_error_, 64));
+    } else if (e.farm_cancelled) {
+        add_log("info", "Guest farm stopped \xE2\x80\x94 " + saved + " new guest ID(s) saved.");
+        toast(0, "Guest farm stopped \xE2\x80\x94 " + saved + " guest ID(s) saved");
+    } else {
+        add_log("ok", "Guest farm finished \xE2\x80\x94 " + saved + " new guest ID(s) saved to " +
+                          path_utf8(effective_guest_ids_dir(cfg_)));
+        toast(1, "Guest farm finished \xE2\x80\x94 " + saved + " guest ID(s) saved");
+    }
+    refresh_farm_total();
+    start_scan();
+    kick();
+}
+
 void AppUi::Impl::on_update_progress(const Ev& e) {
     dl_received_ = e.dl_received;
     dl_total_ = e.dl_total;
@@ -1037,8 +1283,162 @@ void AppUi::Impl::open_updates_modal() {
     if (upd_state_ == UpdState::Idle) start_update_check(true);
 }
 
+void AppUi::Impl::refresh_farm_total() {
+    farm_total_saved_ = static_cast<int>(load_farmed_guests(effective_guest_ids_dir(cfg_)).size());
+}
+
+void AppUi::Impl::open_farm_modal() {
+    auto fmt_pct = [](double v) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.1f", v);
+        std::string s = buf;
+        if (s.size() >= 2 && s.substr(s.size() - 2) == ".0") s.erase(s.size() - 2);
+        return s;
+    };
+    if (!farm_running_) {
+        farm_game_sel_ = cfg_.farm_game == 1 ? 1 : 0;
+        farm_count_str_ = std::to_string(cfg_.farm_count);
+        farm_auto_tap_ = cfg_.farm_auto_tap;
+        farm_tap_x_str_ = fmt_pct(cfg_.farm_tap_x);
+        farm_tap_y_str_ = fmt_pct(cfg_.farm_tap_y);
+        farm_error_.clear();
+        set_focus_ = 0;
+        set_sel_all_ = false;
+        high_surrogate_ = 0;
+        for (float& s : input_scroll_) s = 0.0f;
+    }
+    refresh_farm_total();
+    open_modal(Modal::Farm);
+}
+
+void AppUi::Impl::start_farm() {
+    if (farm_running_) return;
+    farm_error_.clear();
+    if (busy_idx_ >= 0 || reset_running_.load() || dev_.connecting || old_login_active()) {
+        farm_error_ = "Wait for the current operation to finish before starting the farm.";
+        kick();
+        return;
+    }
+    if (!dev_.connected) {
+        farm_error_ = "Emulator not connected \xE2\x80\x94 start MSI App Player / BlueStacks and press Refresh first.";
+        kick();
+        return;
+    }
+    const int idx = farm_game_sel_ == 1 ? 1 : 0;
+    const AppDef& app = installed_apps()[idx];
+    if (!cards_[idx].installed) {
+        farm_error_ = app.name + " is not installed on this emulator.";
+        kick();
+        return;
+    }
+    int count = 0;
+    const std::string cnt_s = trim(farm_count_str_);
+    if (!cnt_s.empty()) {
+        if (cnt_s.find_first_not_of("0123456789") != std::string::npos) {
+            farm_error_ = "Guest IDs to create must be a number (0 = until stopped).";
+            kick();
+            return;
+        }
+        try {
+            count = std::stoi(cnt_s);
+        } catch (...) {
+            count = 0;
+        }
+        if (count < 0) count = 0;
+        if (count > 999) count = 999;
+    }
+    auto parse_pct = [&](const std::string& raw, double def, double& out, const char* what) -> bool {
+        std::string s = trim(raw);
+        if (s.empty()) {
+            out = def;
+            return true;
+        }
+        if (s.find_first_not_of("0123456789.") != std::string::npos) {
+            farm_error_ = std::string(what) + " must be a number between 0 and 100.";
+            return false;
+        }
+        try {
+            out = std::stod(s);
+        } catch (...) {
+            farm_error_ = std::string(what) + " must be a number between 0 and 100.";
+            return false;
+        }
+        if (!(out >= 0.0 && out <= 100.0)) {
+            farm_error_ = std::string(what) + " must be between 0 and 100.";
+            return false;
+        }
+        return true;
+    };
+    double tx = cfg_.farm_tap_x, ty = cfg_.farm_tap_y;
+    if (!parse_pct(farm_tap_x_str_, 50.0, tx, "Tap X")) {
+        kick();
+        return;
+    }
+    if (!parse_pct(farm_tap_y_str_, 84.0, ty, "Tap Y")) {
+        kick();
+        return;
+    }
+
+    cfg_.farm_game = idx;
+    cfg_.farm_count = count;
+    cfg_.farm_auto_tap = farm_auto_tap_;
+    cfg_.farm_tap_x = tx;
+    cfg_.farm_tap_y = ty;
+    {
+        std::string err;
+        if (!cfg_.save(&err)) add_log("warn", "Could not save Guest Farm settings: " + err);
+    }
+    cancel_watch();
+    if (farm_thread_.joinable()) farm_thread_.join();
+
+    FarmRunOptions opts;
+    opts.package = app.package;
+    opts.app_name = app.name;
+    opts.target_count = count;
+    opts.auto_tap = farm_auto_tap_;
+    opts.tap_x_pct = tx;
+    opts.tap_y_pct = ty;
+
+    auto token = std::make_shared<std::atomic_bool>(false);
+    farm_cancel_ = token;
+    farm_running_ = true;
+    farm_idx_ = idx;
+    farm_cycle_ = 0;
+    farm_target_ = count;
+    farm_created_ = 0;
+    farm_last_uid_.clear();
+    farm_stage_ = "Starting\xE2\x80\xA6";
+    set_focus_ = 0;
+    set_sel_all_ = false;
+    auto bus = bus_;
+    auto dev = device_snapshot();
+    AppConfig cfg = cfg_;
+    farm_thread_ = std::thread([bus, dev, idx, cfg, opts, token] {
+        do_farm_worker(bus, dev, idx, cfg, opts, token);
+    });
+    kick();
+}
+
+void AppUi::Impl::stop_farm() {
+    if (!farm_running_) return;
+    if (farm_cancel_) farm_cancel_->store(true);
+    farm_stage_ = "Stopping after the current step\xE2\x80\xA6";
+    add_log("info", "Stopping the guest farm\xE2\x80\xA6");
+    kick();
+}
+
+void AppUi::Impl::open_guest_ids_folder() {
+    const fs::path dir = effective_guest_ids_dir(cfg_);
+    if (!ensure_dir(dir)) {
+        add_log("error", "Cannot create the guest IDs folder: " + path_utf8(dir));
+        toast(3, "Cannot create the guest IDs folder");
+        return;
+    }
+    shell_open(dir);
+}
+
 void AppUi::Impl::request_inject(int idx) {
-    if (busy_idx_ >= 0 || dev_.connecting || modal_ != Modal::None || old_login_active()) return;
+    if (busy_idx_ >= 0 || dev_.connecting || modal_ != Modal::None || old_login_active() || farm_running_) return;
     const AppDef& app = installed_apps()[idx];
     if (!dev_.connected) {
         toast(2, "Emulator not connected — start it and press Refresh first");
@@ -1164,6 +1564,12 @@ void AppUi::Impl::browse_folder() {
 }
 
 std::string* AppUi::Impl::active_text() {
+    if (modal_ == Modal::Farm) {
+        if (set_focus_ == 4) return &farm_count_str_;
+        if (set_focus_ == 5) return &farm_tap_x_str_;
+        if (set_focus_ == 6) return &farm_tap_y_str_;
+        return nullptr;
+    }
     if (set_focus_ == 1) return &set_update_url_;
     if (set_focus_ == 2) return &old_uid_;
     if (set_focus_ == 3) return &old_pass_;
@@ -1178,18 +1584,21 @@ void AppUi::Impl::active_insert(const std::string& t) {
     for (char ch : t) {
         unsigned char u = static_cast<unsigned char>(ch);
         if (u < 0x20 || u == 0x7F) continue;
-        if (set_focus_ == 2) {
-            // Guest UID: digits only.
+        if (set_focus_ == 2 || set_focus_ == 4) {
+            // Guest UID / farm count: digits only.
             if (ch < '0' || ch > '9') continue;
         } else if (set_focus_ == 3) {
             // Guest password: hex letters and digits only.
             bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
             if (!ok) continue;
+        } else if (set_focus_ == 5 || set_focus_ == 6) {
+            // Tap percentages: digits and a decimal point.
+            if (!((ch >= '0' && ch <= '9') || ch == '.')) continue;
         }
         filtered.push_back(ch);
     }
     if (filtered.empty()) return;
-    size_t limit = set_focus_ == 2 ? 24 : (set_focus_ == 3 ? 128 : 800);
+    size_t limit = set_focus_ == 2 ? 24 : (set_focus_ == 3 ? 128 : (set_focus_ == 4 ? 3 : (set_focus_ == 5 || set_focus_ == 6 ? 5 : 800)));
     if (set_caret_ > dst->size()) set_caret_ = dst->size();
     size_t room = dst->size() >= limit ? 0 : limit - dst->size();
     if (filtered.size() > room) filtered.resize(room);
@@ -1198,6 +1607,8 @@ void AppUi::Impl::active_insert(const std::string& t) {
     set_caret_ += filtered.size();
     if (set_focus_ == 1)
         set_error_.clear();
+    else if (set_focus_ >= 4 && set_focus_ <= 6)
+        farm_error_.clear();
     else
         old_error_.clear();
     kick();
@@ -1257,6 +1668,7 @@ void AppUi::Impl::on_click(int id) {
     if (id == ID_MODAL_BLOCK || id == ID_NONE) return;
     if (modal_ == Modal::Settings && id != ID_SETTINGS_URL && id != ID_SETTINGS_OLD_UID && id != ID_SETTINGS_OLD_PASS)
         set_focus_ = 0;
+    if (modal_ == Modal::Farm && id != ID_FARM_COUNT && id != ID_FARM_TAP_X && id != ID_FARM_TAP_Y) set_focus_ = 0;
 
     switch (id) {
         // ---- title bar
@@ -1265,7 +1677,7 @@ void AppUi::Impl::on_click(int id) {
 
         // ---- main controls
         case ID_REFRESH:
-            if (busy_idx_ < 0 && !dev_.connecting && !old_login_active()) start_connect();
+            if (busy_idx_ < 0 && !dev_.connecting && !old_login_active() && !farm_running_) start_connect();
             return;
         case ID_INJECT_FFMAX:
             if (modal_ == Modal::None) request_inject(0);
@@ -1305,6 +1717,9 @@ void AppUi::Impl::on_click(int id) {
             return;
         case ID_CLEAR_LOG:
             if (modal_ == Modal::None) clear_log();
+            return;
+        case ID_OPEN_FARM:
+            if (modal_ == Modal::None) open_farm_modal();
             return;
 
         // ---- modal backdrop
@@ -1432,6 +1847,77 @@ void AppUi::Impl::on_click(int id) {
         case ID_UPDATES_OPEN_SETTINGS:
             open_settings_modal();
             return;
+
+        // ---- guest farm modal
+        case ID_FARM_CLOSE:
+            close_modal();
+            return;
+        case ID_FARM_START:
+            if (!farm_running_) start_farm();
+            return;
+        case ID_FARM_STOP:
+            stop_farm();
+            return;
+        case ID_FARM_OPEN_FOLDER:
+            open_guest_ids_folder();
+            return;
+        case ID_FARM_GAME_FFMAX:
+            if (modal_ == Modal::Farm && !farm_running_) {
+                farm_game_sel_ = 0;
+                farm_error_.clear();
+                kick();
+            }
+            return;
+        case ID_FARM_GAME_FF:
+            if (modal_ == Modal::Farm && !farm_running_) {
+                farm_game_sel_ = 1;
+                farm_error_.clear();
+                kick();
+            }
+            return;
+        case ID_FARM_AUTOTAP:
+            if (modal_ == Modal::Farm && !farm_running_) {
+                farm_auto_tap_ = !farm_auto_tap_;
+                farm_error_.clear();
+                kick();
+            }
+            return;
+        case ID_FARM_COUNT: {
+            if (modal_ != Modal::Farm || farm_running_) return;
+            set_focus_ = 4;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[4].l + 11.0f;
+            float inner_w = input_rect_[4].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[4];
+            set_caret_ = canvas_.hit_text_index(farm_count_str_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_FARM_TAP_X: {
+            if (modal_ != Modal::Farm || farm_running_) return;
+            set_focus_ = 5;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[5].l + 11.0f;
+            float inner_w = input_rect_[5].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[5];
+            set_caret_ = canvas_.hit_text_index(farm_tap_x_str_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
+        case ID_FARM_TAP_Y: {
+            if (modal_ != Modal::Farm || farm_running_) return;
+            set_focus_ = 6;
+            set_sel_all_ = false;
+            TextStyle ist = mk(12.0f, 400, "Consolas");
+            float inner_x = input_rect_[6].l + 11.0f;
+            float inner_w = input_rect_[6].w() - 22.0f;
+            float rel = mouse_x_ - inner_x + input_scroll_[6];
+            set_caret_ = canvas_.hit_text_index(farm_tap_y_str_, rel, ist, inner_w, 0.0f);
+            kick();
+            return;
+        }
         default:
             if (id >= ID_SETTINGS_OLD_ROW && id < ID_SETTINGS_OLD_ROW + 100) {
                 select_old_row(id - ID_SETTINGS_OLD_ROW);

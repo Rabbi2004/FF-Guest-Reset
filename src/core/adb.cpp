@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <regex>
 #include <set>
 #include <thread>
@@ -1072,6 +1073,39 @@ WatchResult Device::wait_guest_result(const std::string& pkg, const std::string&
         }
     }
     return {WatchStatus::Timeout, {}};
+}
+
+std::pair<int, int> Device::parse_wm_size(const std::string& out) {
+    static const std::regex re(R"((Override|Physical) size:\s*(\d+)x(\d+))");
+    std::pair<int, int> physical{0, 0}, overridden{0, 0};
+    for (std::sregex_iterator it(out.begin(), out.end(), re), end; it != end; ++it) {
+        const int w = std::atoi((*it)[2].str().c_str());
+        const int h = std::atoi((*it)[3].str().c_str());
+        if (w <= 0 || h <= 0) continue;
+        if ((*it)[1].str() == "Override")
+            overridden = {w, h};
+        else
+            physical = {w, h};
+    }
+    return overridden.first > 0 ? overridden : physical;
+}
+
+std::pair<int, int> Device::screen_size() {
+    try {
+        auto r = sh("wm size", 10000);
+        return parse_wm_size(r.out);
+    } catch (...) {
+        return {0, 0};
+    }
+}
+
+bool Device::tap(int x, int y) {
+    try {
+        auto r = sh("input tap " + std::to_string(x) + " " + std::to_string(y), 15000);
+        return r.rc == 0;
+    } catch (...) {
+        return false;
+    }
 }
 
 // ============================================================================

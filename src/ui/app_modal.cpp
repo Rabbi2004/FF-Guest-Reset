@@ -33,6 +33,9 @@ void AppUi::Impl::draw_modal() {
     } else if (modal_ == Modal::Updates) {
         pw = 540.0f;
         ph = 368.0f;
+    } else if (modal_ == Modal::Farm) {
+        pw = 560.0f;
+        ph = 440.0f;
     }
     pw = std::min(pw, W_ - 24.0f);
     ph = std::min(ph, H_ - 16.0f);
@@ -56,6 +59,7 @@ void AppUi::Impl::draw_modal() {
         case Modal::Confirm: draw_modal_confirm(p); break;
         case Modal::Settings: draw_modal_settings(p); break;
         case Modal::Updates: draw_modal_updates(p); break;
+        case Modal::Farm: draw_modal_farm(p); break;
         default: break;
     }
     canvas_.pop_layer();
@@ -747,6 +751,195 @@ void AppUi::Impl::draw_modal_updates(const Rect& p) {
             put_primary(ID_UPDATES_CANCEL_DOWNLOAD, dl_cancelling_ ? "Cancelling…" : "Cancel download", BtnKind::Secondary,
                         nullptr, false, !dl_cancelling_, dl_cancelling_);
             break;
+    }
+}
+
+// ============================================================================
+// Guest Farm
+// ============================================================================
+void AppUi::Impl::draw_modal_farm(const Rect& p) {
+    canvas_.fill_rrect_vgrad(p, 12.0f, rgba(0x1B1F26), rgba(0x161A20));
+
+    auto trunc = [&](const std::string& s, float maxw, float size, int weight) -> std::string {
+        TextStyle st = mk(size, weight, "Segoe UI");
+        if (canvas_.measure_text_width(s, st) <= maxw) return s;
+        size_t keep = s.size();
+        while (keep > 12 && canvas_.measure_text_width(ellipsize_end(s, keep), st) > maxw) keep -= 3;
+        return ellipsize_end(s, keep);
+    };
+
+    // ---- Header.
+    float hx = p.l + 18.0f, hy = p.t + 16.0f;
+    Rect it{hx, hy, hx + 30.0f, hy + 30.0f};
+    canvas_.fill_rrect(it, 8.0f, rgba(col::kGold, 0.15f));
+    canvas_.stroke_rrect(it, 8.0f, rgba(col::kGold, 0.36f), 1.0f);
+    canvas_.draw_glyph(L"\uE77B", it, rgba(col::kGold), 11.5f);
+    float htx = hx + 30.0f + 11.0f;
+    text_v(canvas_, "Guest Farm", htx, hy + 9.0f, 320.0f, 15.5f, 700, "Segoe UI", rgba(col::kText));
+    text_v(canvas_, "Create new Free Fire guest IDs one by one and save every ID to a folder.", htx, hy + 25.0f,
+           p.r - 54.0f - htx, 10.6f, 400, "Segoe UI", rgba(col::kMuted));
+    {
+        Rect xr{p.r - 18.0f - 26.0f, hy + 2.0f, p.r - 18.0f, hy + 28.0f};
+        float hv = hover_val(ID_FARM_CLOSE), pv = press_val(ID_FARM_CLOSE);
+        canvas_.fill_rrect(xr, 6.0f, rgba(0xFFFFFF, 0.07f * hv + (pv > 0.01f ? 0.03f : 0.0f)));
+        draw_hover_fx(ID_FARM_CLOSE, xr, 6.0f);
+        canvas_.draw_glyph(L"\uE8BB", xr, mix(rgba(col::kMuted), rgba(col::kText), hv), 9.0f);
+        regions_.push_back({ID_FARM_CLOSE, xr});
+    }
+    canvas_.draw_line(p.l + 18.0f, p.t + 58.0f, p.r - 18.0f, p.t + 58.0f, rgba(col::kBorderSoft), 1.0f);
+
+    const float ix = p.l + 18.0f, ir = p.r - 18.0f, iw = ir - ix;
+    const float y0 = p.t + 68.0f;
+    const bool running = farm_running_;
+
+    // ---- Game selector.
+    text_v(canvas_, "Game to farm", ix + 1.0f, y0 + 7.0f, 220.0f, 10.4f, 600, "Segoe UI", rgba(col::kTextSoft));
+    struct GameOpt {
+        int id;
+        const char* label;
+        int sel;
+    };
+    const GameOpt gs[2] = {
+        {ID_FARM_GAME_FFMAX, "Free Fire MAX", 0},
+        {ID_FARM_GAME_FF, "Free Fire", 1},
+    };
+    const float seg_gap = 8.0f;
+    const float seg_w = (iw - seg_gap) * 0.5f;
+    for (int i = 0; i < 2; ++i) {
+        Rect sr{ix + i * (seg_w + seg_gap), y0 + 18.0f, ix + i * (seg_w + seg_gap) + seg_w, y0 + 48.0f};
+        const bool sel = farm_game_sel_ == gs[i].sel;
+        const float ghv = running ? 0.0f : hover_val(gs[i].id);
+        if (sel) {
+            canvas_.fill_rrect(sr, 8.0f, rgba(col::kGold, 0.14f + 0.04f * ghv));
+            canvas_.stroke_rrect(sr, 8.0f, rgba(col::kGold, 0.42f + 0.25f * ghv), 1.2f);
+        } else {
+            canvas_.fill_rrect(sr, 8.0f, rgba(0xFFFFFF, 0.035f + 0.04f * ghv));
+            canvas_.stroke_rrect(sr, 8.0f, rgba(col::kBorder), 1.0f);
+        }
+        if (!running) draw_hover_fx(gs[i].id, sr, 8.0f, 0.7f);
+        text_v(canvas_, gs[i].label, sr.l, sr.cy(), sr.w(), 11.4f, 600, "Segoe UI",
+               sel ? rgba(col::kGoldHi) : mix(rgba(col::kMuted), rgba(col::kText), ghv), Align::Center);
+        if (!running) regions_.push_back({gs[i].id, sr});
+    }
+
+    // ---- Inputs: count + tap percentages.
+    const float lbl_y = y0 + 58.0f;
+    const float fy = y0 + 72.0f;
+    const float count_w = 172.0f;
+    const float gap = 10.0f;
+    const float xy_w = (iw - count_w - gap * 2.0f) * 0.5f;
+    Rect count_rc{ix, fy, ix + count_w, fy + 32.0f};
+    Rect x_rc{count_rc.r + gap, fy, count_rc.r + gap + xy_w, fy + 32.0f};
+    Rect y_rc{x_rc.r + gap, fy, ir, fy + 32.0f};
+    text_v(canvas_, "Guest IDs to create", ix + 1.0f, lbl_y + 7.0f, count_w, 10.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    text_v(canvas_, "Tap X (% width)", x_rc.l + 1.0f, lbl_y + 7.0f, x_rc.w(), 10.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    text_v(canvas_, "Tap Y (% height)", y_rc.l + 1.0f, lbl_y + 7.0f, y_rc.w(), 10.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    draw_input_field(ID_FARM_COUNT, count_rc, farm_count_str_, "0 = until stopped", 4, 12.0f, "Consolas");
+    draw_input_field(ID_FARM_TAP_X, x_rc, farm_tap_x_str_, "50", 5, 12.0f, "Consolas");
+    draw_input_field(ID_FARM_TAP_Y, y_rc, farm_tap_y_str_, "84", 6, 12.0f, "Consolas");
+
+    // ---- Auto-tap toggle.
+    const float ay = y0 + 112.0f;
+    Rect ar{ix - 4.0f, ay, ir + 4.0f, ay + 32.0f};
+    const float ahv = hover_val(ID_FARM_AUTOTAP);
+    canvas_.fill_rrect(ar, 7.0f, rgba(0xFFFFFF, 0.04f * ahv));
+    const float acy = ar.cy();
+    text_v(canvas_, "Auto-tap the Guest login button", ix + 4.0f, acy - 7.5f, ar.w() - 82.0f, 11.4f, 600, "Segoe UI",
+           rgba(col::kTextSoft));
+    text_v(canvas_, "Taps your marked spot on the login screen until the new guest ID appears", ix + 4.0f, acy + 8.0f,
+           ar.w() - 82.0f, 9.5f, 400, "Segoe UI", rgba(col::kMuted));
+    draw_toggle(ID_FARM_AUTOTAP, ir - 8.0f - 38.0f, acy, farm_auto_tap_, col::kGold);
+    regions_.push_back({ID_FARM_AUTOTAP, ar});
+
+    // ---- Status panel.
+    const float sy = y0 + 152.0f;
+    const float by = p.b - 16.0f - 34.0f;
+    Rect st_rc{ix, sy, ir, by - 18.0f};
+    TextStyle path_st = mk(9.4f, 400, "Consolas");
+    auto draw_folder_line = [&]() {
+        canvas_.draw_glyph(L"\uE8B7", Rect{st_rc.l + 12.0f, st_rc.b - 30.0f, st_rc.l + 28.0f, st_rc.b - 14.0f},
+                           rgba(col::kDim), 9.0f);
+        std::string fp = fit_middle(canvas_, path_utf8(effective_guest_ids_dir(cfg_)), st_rc.w() - 52.0f, path_st);
+        text_v(canvas_, fp, st_rc.l + 36.0f, st_rc.b - 22.0f, st_rc.w() - 48.0f, 9.4f, 400, "Consolas",
+               rgba(col::kDim));
+    };
+    if (running) {
+        canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kGold, 0.08f));
+        canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kGold, 0.26f), 1.0f);
+        float ang = static_cast<float>(std::fmod(now_ * 300.0, 360.0));
+        canvas_.draw_spinner(st_rc.l + 20.0f, st_rc.t + 22.0f, 7.5f, ang, rgba(0x303845), rgba(col::kGold), 2.0f);
+        std::string head = farm_stage_.empty() ? std::string("Working…") : farm_stage_;
+        text_v(canvas_, trunc(head, st_rc.w() - 48.0f, 11.4f, 600), st_rc.l + 36.0f, st_rc.t + 22.0f, st_rc.w() - 48.0f,
+               11.4f, 600, "Segoe UI", rgba(col::kText));
+        std::string l2 = "Cycle " + std::to_string(farm_cycle_) + "  ·  " + std::to_string(farm_created_) +
+                         " new ID(s) saved this run";
+        l2 += farm_target_ > 0 ? "  ·  target " + std::to_string(farm_target_) : std::string("  ·  until stopped");
+        text_v(canvas_, l2, st_rc.l + 36.0f, st_rc.t + 42.0f, st_rc.w() - 48.0f, 9.8f, 400, "Segoe UI",
+               rgba(col::kMuted));
+        TextStyle hst = mk(9.6f, 400, "Segoe UI");
+        hst.line_height = 14.2f;
+        canvas_.draw_wrapped(
+            "Each cycle: verified backup → reset guest → open the game → wait for the new guest ID → save it to the "
+            "folder. Keep the emulator connected.",
+            st_rc.l + 36.0f, st_rc.t + 60.0f, st_rc.w() - 48.0f, 52.0f, hst, rgba(col::kMuted), true);
+        draw_folder_line();
+    } else if (!farm_error_.empty()) {
+        canvas_.fill_rrect(st_rc, 8.0f, rgba(col::kError, 0.09f));
+        canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kError, 0.32f), 1.0f);
+        canvas_.draw_glyph(L"\uE783", Rect{st_rc.l + 12.0f, st_rc.t + 12.0f, st_rc.l + 28.0f, st_rc.t + 28.0f},
+                           rgba(0xE57A7E), 9.5f);
+        TextStyle est = mk(10.6f, 400, "Segoe UI");
+        est.line_height = 15.4f;
+        canvas_.draw_wrapped(farm_error_, st_rc.l + 36.0f, st_rc.t + 11.0f, st_rc.w() - 48.0f, st_rc.h() - 72.0f, est,
+                             rgba(0xF0A9A5), true);
+        draw_folder_line();
+    } else {
+        canvas_.fill_rrect(st_rc, 8.0f, rgba(0x12161B));
+        canvas_.stroke_rrect(st_rc, 8.0f, rgba(col::kBorderSoft), 1.0f);
+        std::string head = "Saved guest IDs: " + std::to_string(farm_total_saved_);
+        if (!farm_last_uid_.empty()) head += "  ·  last created " + farm_last_uid_;
+        text_v(canvas_, trunc(head, st_rc.w() - 24.0f, 11.4f, 600), st_rc.l + 12.0f, st_rc.t + 18.0f, st_rc.w() - 24.0f,
+               11.4f, 600, "Segoe UI", rgba(col::kText));
+        TextStyle hst = mk(9.9f, 400, "Segoe UI");
+        hst.line_height = 14.5f;
+        canvas_.draw_wrapped(
+            "Every cycle takes a verified backup, resets the guest, opens the game and waits for the new guest ID, "
+            "then saves it to the folder below. The Android ID is never changed.",
+            st_rc.l + 12.0f, st_rc.t + 34.0f, st_rc.w() - 24.0f, 66.0f, hst, rgba(col::kMuted), true);
+        draw_folder_line();
+    }
+
+    // ---- Footer.
+    canvas_.draw_line(ix, by - 9.0f, ir, by - 9.0f, rgba(col::kBorderSoft), 1.0f);
+    {
+        const float fs = 10.8f;
+        const float wbtn = 8.0f + 14.0f + 6.0f + tw(canvas_, "Open folder", fs, 600, "Segoe UI") + 8.0f;
+        Rect orc{ix, by, ix + wbtn, by + 34.0f};
+        draw_button(ID_FARM_OPEN_FOLDER, orc, "Open folder", BtnKind::Ghost, L"\uE8B7", true, 7.0f, fs);
+    }
+    auto btn_w = [&](const std::string& label, float fnt, bool has_icon) {
+        float icon_w = has_icon ? 15.0f : 0.0f;
+        return 14.0f + icon_w + (has_icon ? 7.0f : 0.0f) + tw(canvas_, label, fnt, 600, "Segoe UI") + 14.0f;
+    };
+    if (running) {
+        std::string sl = "Stop farm";
+        float sw_ = btn_w(sl, 11.8f, true);
+        Rect stop_rc{ir - sw_, by, ir, by + 34.0f};
+        draw_button(ID_FARM_STOP, stop_rc, sl, BtnKind::PrimaryRed, L"\uE71A", true, 8.0f, 11.8f);
+        float cw_ = btn_w("Close", 11.5f, false);
+        Rect close_rc{stop_rc.l - 8.0f - cw_, by, stop_rc.l - 8.0f, by + 34.0f};
+        draw_button(ID_FARM_CLOSE, close_rc, "Close", BtnKind::Secondary, nullptr, true, 8.0f, 11.5f);
+    } else {
+        std::string stl = "Start farm";
+        float sw_ = btn_w(stl, 12.0f, true);
+        Rect start_rc{ir - sw_, by, ir, by + 34.0f};
+        draw_button(ID_FARM_START, start_rc, stl, BtnKind::PrimaryGold, L"\uE768", true, 8.0f, 12.0f);
+        float cw_ = btn_w("Close", 11.5f, false);
+        Rect close_rc{start_rc.l - 8.0f - cw_, by, start_rc.l - 8.0f, by + 34.0f};
+        draw_button(ID_FARM_CLOSE, close_rc, "Close", BtnKind::Secondary, nullptr, true, 8.0f, 11.5f);
     }
 }
 

@@ -25,6 +25,10 @@ fs::path default_backup_dir() {
     return profile_dir() / L"FF_Guest_Reset_Backups";
 }
 
+fs::path default_guest_ids_dir() {
+    return profile_dir() / L"FF_Guest_Reset_Guest_IDs";
+}
+
 AppConfig AppConfig::defaults() {
     AppConfig c;
     c.backup_dir = path_utf8(default_backup_dir());
@@ -55,6 +59,17 @@ AppConfig AppConfig::load() {
     }
     c.auto_check_updates = j->get_bool("auto_check_updates", c.auto_check_updates);
     c.auto_open_game = j->get_bool("auto_open_game", c.auto_open_game);
+    c.guest_ids_dir = j->get_string("guest_ids_dir", c.guest_ids_dir);
+    {
+        const int64_t fc = j->get_int("farm_count", c.farm_count);
+        c.farm_count = fc < 0 ? 0 : (fc > 999 ? 999 : static_cast<int>(fc));
+    }
+    c.farm_auto_tap = j->get_bool("farm_auto_tap", c.farm_auto_tap);
+    const double tx = j->get_double("farm_tap_x", c.farm_tap_x);
+    const double ty = j->get_double("farm_tap_y", c.farm_tap_y);
+    c.farm_tap_x = (tx >= 0.0 && tx <= 100.0) ? tx : 50.0;
+    c.farm_tap_y = (ty >= 0.0 && ty <= 100.0) ? ty : 84.0;
+    c.farm_game = j->get_int("farm_game", c.farm_game) == 1 ? 1 : 0;
     if (const Json* d = j->find("dismissed_updates"); d && d->is_array()) {
         for (const auto& v : d->as_array()) {
             if (v.is_string() && !v.as_string().empty()) c.dismissed_updates.push_back(v.as_string());
@@ -77,6 +92,12 @@ bool AppConfig::save(std::string* error) const {
     j.set("auto_check_updates", auto_check_updates);
     j.set("auto_open_game", auto_open_game);
     j.set("rotate_gaid", rotate_gaid);
+    j.set("guest_ids_dir", guest_ids_dir);
+    j.set("farm_count", farm_count);
+    j.set("farm_auto_tap", farm_auto_tap);
+    j.set("farm_tap_x", farm_tap_x);
+    j.set("farm_tap_y", farm_tap_y);
+    j.set("farm_game", farm_game);
     // Kept false so an older build reading this file cannot rotate the Android ID either.
     j.set("rotate_ids", false);
     Json arr = Json::array();
@@ -93,6 +114,12 @@ fs::path effective_backup_dir(const AppConfig& cfg) {
     if (auto env = get_env("FFGR_BACKUP_DIR"); env && !env->empty()) return path_from_utf8(*env);
     if (!cfg.backup_dir.empty()) return path_from_utf8(cfg.backup_dir);
     return default_backup_dir();
+}
+
+fs::path effective_guest_ids_dir(const AppConfig& cfg) {
+    if (auto env = get_env("FFGR_GUEST_IDS_DIR"); env && !env->empty()) return path_from_utf8(*env);
+    if (!cfg.guest_ids_dir.empty()) return path_from_utf8(cfg.guest_ids_dir);
+    return default_guest_ids_dir();
 }
 
 std::string effective_update_url(const AppConfig& cfg) {
