@@ -10,6 +10,7 @@
 #include "core/config.h"
 #include "core/crypto.h"
 #include "core/farm.h"
+#include "core/ocr.h"
 #include "core/json.h"
 #include "core/updater.h"
 #include "core/util.h"
@@ -423,6 +424,57 @@ static void test_helpers() {
     CHECK(is_valid_version(current_version()));
 }
 
+static void test_ocr_level() {
+    // A synthetic 1600x900 lobby frame: dark background with the level drawn into
+    // the avatar badge rectangle using the reader's own templates.
+    const int W = 1600, H = 900, S = W * 4;
+    std::vector<uint8_t> px(static_cast<size_t>(S) * H, 0x10);
+    auto put = [&](int x, int y) {
+        uint8_t* p = &px[static_cast<size_t>(y) * S + static_cast<size_t>(x) * 4];
+        p[0] = p[1] = p[2] = 0xF0;
+        p[3] = 0xFF;
+    };
+    auto digit = [&](int dx, int d) {
+        for (int r = 0; r < 12; ++r)
+            for (int c = 0; c < 8; ++c)
+                if (ocr_digit_art(d, r)[c] == '#') {
+                    put(dx + c, 43 + r * 2);
+                    put(dx + c, 44 + r * 2);
+                }
+    };
+    digit(55, 2);
+    digit(64, 3);
+    CHECK_EQ(ocr_level_from_bgra(px.data(), W, H, S), 23);
+    std::fill(px.begin(), px.end(), 0x10);
+    digit(55, 7);
+    CHECK_EQ(ocr_level_from_bgra(px.data(), W, H, S), 7);
+    std::fill(px.begin(), px.end(), 0x10);
+    CHECK_EQ(ocr_level_from_bgra(px.data(), W, H, S), 0);  // empty badge
+    for (int y = 43; y < 67; ++y)                          // popup covering it
+        for (int x = 55; x < 72; ++x) put(x, y);
+    CHECK_EQ(ocr_level_from_bgra(px.data(), W, H, S), 0);
+
+    // The level rides along in the CSV and the per-guest configuration file.
+    fs::path lv_dir = fs::path(exe_dir()) / L"test_farm_level";
+    FarmedGuest g;
+    g.uid = "8600000009";
+    g.password = "pw";
+    g.openid = "oi";
+    g.package = "com.dts.freefiremax";
+    g.app_name = "Free Fire MAX";
+    g.created_at = "2026-01-01 09:00:00";
+    g.nickname = "Rajshahi-047";
+    g.level = 5;
+    CHECK(save_farmed_guest(lv_dir, g) == GuestSaveStatus::Saved);
+    auto rows = load_farmed_guests(lv_dir);
+    CHECK_EQ(rows.size(), 1u);
+    CHECK_EQ(rows[0].level, 5);
+    auto txt = read_file_text(lv_dir / L"Rajshahi-047 Configuration.txt");
+    CHECK(txt && txt->find("level: 5") != std::string::npos);
+    std::error_code ec;
+    fs::remove_all(lv_dir, ec);
+}
+
 static void test_farm_saving() {
     // CSV escaping and row formatting.
     CHECK_EQ(csv_escape("plain"), std::string("plain"));
@@ -436,7 +488,7 @@ static void test_farm_saving() {
     g.app_name = "Free Fire MAX";
     g.created_at = "2026-12-28 10:00:00";
     CHECK_EQ(guest_csv_row(g),
-             std::string("8625834874,pw123,abc123,com.dts.freefiremax,Free Fire MAX,2026-12-28 10:00:00,"));
+             std::string("8625834874,pw123,abc123,com.dts.freefiremax,Free Fire MAX,2026-12-28 10:00:00,,0"));
 
     fs::path dir = fs::path(exe_dir()) / L"test_farm_tmp";
     remove_all_quiet(dir);
@@ -708,6 +760,7 @@ int main(int argc, char** argv) {
     test_config();
     test_helpers();
     test_farm_saving();
+    test_ocr_level();
     test_farm_naming();
     test_wm_size_parser();
     test_offline_mode();

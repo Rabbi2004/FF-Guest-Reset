@@ -303,9 +303,11 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
         const float cap_nx = cap_ux + 78.0f;
         const float cap_ax = lrc.r - pad - (old_list_max_scroll_ > 0.0f ? 8.0f : 1.0f) - 8.0f - 104.0f;
         const float cap_dx = cap_ax - 6.0f - 66.0f;
+        const float cap_lx = cap_dx - 8.0f - 40.0f;
         text_v(canvas_, "UID", cap_ux, y + 56.0f, 70.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim));
-        text_v(canvas_, "NICKNAME", cap_nx, y + 56.0f, std::max(20.0f, cap_dx - 10.0f - cap_nx), 8.2f, 600, "Segoe UI",
+        text_v(canvas_, "NICKNAME", cap_nx, y + 56.0f, std::max(20.0f, cap_lx - 10.0f - cap_nx), 8.2f, 600, "Segoe UI",
                rgba(col::kDim));
+        text_v(canvas_, "LEVEL", cap_lx, y + 56.0f, 40.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim), Align::Right);
         text_v(canvas_, "SAVED ON", cap_dx, y + 56.0f, 66.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim), Align::Right);
         text_v(canvas_, "GAME", cap_ax, y + 56.0f, 104.0f, 8.2f, 600, "Segoe UI", rgba(col::kDim), Align::Right);
         canvas_.fill_rrect(lrc, 8.0f, rgba(0x12161B));
@@ -347,13 +349,21 @@ void AppUi::Impl::draw_modal_settings(const Rect& p) {
                 // The nickname the farm recorded for this exact UID; a dash means the
                 // backup predates naming - nothing is ever guessed or invented.
                 const float nx = ux + 78.0f;
-                const float nw = std::max(20.0f, date_x - 10.0f - nx);
+                const float lv_x = date_x - 8.0f - 40.0f;
+                const float nw = std::max(20.0f, lv_x - 10.0f - nx);
                 const auto nit = old_nick_.find(b.guest_uid);
                 std::string nick = nit == old_nick_.end() ? std::string() : nit->second;
                 if (!nick.empty() && canvas_.measure_text_width(nick, mk(10.2f, 600, "Segoe UI")) > nw)
                     nick = ellipsize_end(nick, 18);
                 text_v(canvas_, nick.empty() ? "\xE2\x80\x94" : nick, nx, rr.cy(), nw, 10.2f, 600, "Segoe UI",
                        nick.empty() ? rgba(col::kDim) : (sel ? rgba(col::kGoldHi) : rgba(col::kTextSoft)));
+                // Level read off the proof shot when the ID was farmed; a dash means
+                // it was never recorded (backup predates the level reader).
+                const auto lit = old_lvl_.find(b.guest_uid);
+                const int lvl = lit == old_lvl_.end() ? 0 : lit->second;
+                text_v(canvas_, lvl > 0 ? "Lv " + std::to_string(lvl) : std::string("\xE2\x80\x94"), lv_x, rr.cy(),
+                       40.0f, 9.6f, 600, "Consolas",
+                       lvl > 0 ? (sel ? rgba(col::kGoldHi) : rgba(col::kTextSoft)) : rgba(col::kDim), Align::Right);
                 std::string dt = b.created_at.size() >= 10 ? b.created_at.substr(0, 10) : b.created_at;
                 text_v(canvas_, dt, date_x, rr.cy(), 66.0f, 8.8f, 400, "Consolas", rgba(col::kDim), Align::Right);
                 std::string appn = b.app_name.empty() ? b.package : b.app_name;

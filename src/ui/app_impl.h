@@ -567,6 +567,8 @@ struct AppUi::Impl {
     // uid -> in-game nickname recorded by the farm (guest_ids.csv), joined onto the
     // saved-guest rows so each UID shows the name it was created with.
     std::unordered_map<std::string, std::string> old_nick_;
+    // uid -> lobby level read off the proof shot (absent = never recorded).
+    std::unordered_map<std::string, int> old_lvl_;
     std::string old_uid_, old_pass_, old_status_, old_error_, old_stage_;
     bool old_busy_ = false;
     bool old_success_ = false;

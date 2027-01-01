@@ -6,6 +6,7 @@
 
 #include <cstdio>
 
+#include "core/ocr.h"
 #include "core/version.h"
 
 namespace ui {
@@ -350,6 +351,12 @@ void do_farm_worker(std::shared_ptr<EventBus> bus, std::shared_ptr<Device> dev_i
             }
 
             std::string serr;
+            // The proof shot doubles as the level record: the lobby badge digit is
+            // read off it here, while the badge is still uncovered by popups.
+            if (naming && !proof.empty()) {
+                fg.level = ffg::ocr_level_from_png(proof);
+                if (fg.level > 0) log("info", "Level read from the proof shot: Lv " + std::to_string(fg.level));
+            }
             const GuestSaveStatus st = save_farmed_guest(ids_dir, fg, &serr);
             if (st == GuestSaveStatus::Error) throw CoreError("Could not save guest ID " + fg.uid + ": " + serr);
             const bool dup = st == GuestSaveStatus::Duplicate;
@@ -728,8 +735,12 @@ void AppUi::Impl::refresh_old_list() {
     // Join the farm's nickname record onto each UID so the saved-guest list can show
     // the in-game name next to the ID it belongs to.
     old_nick_.clear();
+    old_lvl_.clear();
     for (const auto& g : ffg::load_farmed_guests(ffg::effective_guest_ids_dir(cfg_)))
-        if (!g.uid.empty() && !g.nickname.empty()) old_nick_[g.uid] = g.nickname;
+        if (!g.uid.empty()) {
+            if (!g.nickname.empty()) old_nick_[g.uid] = g.nickname;
+            if (g.level > 0) old_lvl_[g.uid] = g.level;
+        }
     if (old_sel_ >= static_cast<int>(old_list_.size())) old_sel_ = -1;
     old_list_scroll_ = clampf(old_list_scroll_, 0.0f, old_list_max_scroll_);
 }

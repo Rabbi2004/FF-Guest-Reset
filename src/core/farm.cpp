@@ -1,6 +1,7 @@
 #include "core/farm.h"
 
 #include <cwchar>
+#include <cstdlib>
 
 #include "core/util.h"
 
@@ -88,13 +89,13 @@ std::string csv_escape(const std::string& s) {
 }
 
 std::string guest_csv_header() {
-    return "uid,password,openid,package,app_name,created_at,nickname";
+    return "uid,password,openid,package,app_name,created_at,nickname,level";
 }
 
 std::string guest_csv_row(const FarmedGuest& g) {
     return csv_escape(g.uid) + "," + csv_escape(g.password) + "," + csv_escape(g.openid) + "," +
            csv_escape(g.package) + "," + csv_escape(g.app_name) + "," + csv_escape(g.created_at) + "," +
-           csv_escape(g.nickname);
+           csv_escape(g.nickname) + "," + std::to_string(g.level);
 }
 
 std::vector<FarmedGuest> load_farmed_guests(const std::filesystem::path& dir) {
@@ -119,6 +120,7 @@ std::vector<FarmedGuest> load_farmed_guests(const std::filesystem::path& dir) {
         g.app_name = f[4];
         g.created_at = f[5];
         if (f.size() >= 7) g.nickname = f[6];  // added later: older rows stay readable
+        if (f.size() >= 8) g.level = std::atoi(f[7].c_str());  // level column, same story
         out.push_back(std::move(g));
     }
     return out;
@@ -147,9 +149,9 @@ GuestSaveStatus save_farmed_guest(const std::filesystem::path& dir, const Farmed
     std::string content;
     if (auto old = read_file_text(csv); old && !old->empty()) {
         content = *old;
-        // Files written before the nickname column carry the 6-column header.  Rows
-        // now have 7 fields, so the header is upgraded once to keep the columns
-        // lined up when the CSV is opened in a spreadsheet.
+        // Files written before the newest column carry an older header (6 or 7
+        // fields).  Rows now have 8, so the header is upgraded once to keep the
+        // columns lined up when the CSV is opened in a spreadsheet.
         const size_t nl = content.find('\n');
         const std::string head = trim_right(nl == std::string::npos ? content : content.substr(0, nl));
         if (starts_with(head, "uid") && head != guest_csv_header()) {
@@ -179,6 +181,7 @@ GuestSaveStatus save_farmed_guest(const std::filesystem::path& dir, const Farmed
     info += "package: " + g.package + "\n";
     info += "game: " + g.app_name + "\n";
     info += "created_at: " + g.created_at + "\n";
+    if (g.level > 0) info += "level: " + std::to_string(g.level) + "\n";
     if (!write_file_atomic(detail, info)) {
         if (error) *error = "Cannot write " + path_utf8(detail);
         return GuestSaveStatus::Error;

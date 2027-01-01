@@ -17,6 +17,7 @@ struct FarmedGuest {
     std::string app_name;
     std::string created_at;  // local time "YYYY-MM-DD HH:MM:SS"
     std::string nickname;    // in-game name typed by the farm (empty = not named)
+    int level = 0;           // lobby badge level read off the proof shot (0 = not recorded)
 };
 
 // How one farm run should behave.  The folder itself comes from

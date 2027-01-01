@@ -189,8 +189,8 @@ Default folder: `%USERPROFILE%\FF_Guest_Reset_Guest_IDs` (override with
 
 ```
 <Guest IDs folder>\
-  guest_ids.csv                 one row per guest: uid,password,openid,package,app_name,created_at,nickname
-  Rajshahi-041 Configuration.txt   readable copy: guest_name, guest_uid, guest_password, openid, package, game, created_at
+  guest_ids.csv                 one row per guest: uid,password,openid,package,app_name,created_at,nickname,level
+  Rajshahi-041 Configuration.txt   readable copy: guest_name, guest_uid, guest_password, openid, package, game, created_at, level
   Rajshahi-041 proof.png       screenshot taken right after the name was typed and claimed
   guest_<uid>.txt              same readable copy for guests that were left unnamed
 ```
@@ -213,12 +213,19 @@ name it belongs to, so ID and configuration can always be matched.
   welcome dialog is still open — that dialog sits in the middle, so the name badge in the
   top-left corner is readable, whereas the Newbie Corner and Awesome Rewards popups that
   follow it cover the badge within a second or two.
-- **Settings → Old Guest ID** lists every saved UID together with the nickname recorded
-  for that exact UID in `guest_ids.csv` (captions UID / NICKNAME / SAVED ON / GAME keep the
-  columns aligned). Backups that predate naming show a dash instead of a guessed name. No
-  account level is displayed on purpose: Garena publishes no authorized API for it and the
-  value exists neither in the game's local data nor in the backup snapshots, so there is no
-  honest source to show it from.
+- **Settings → Old Guest ID** lists every saved UID together with the nickname and the
+  account level recorded for that exact UID in `guest_ids.csv` (captions UID / NICKNAME /
+  LEVEL / SAVED ON / GAME keep the columns aligned). Backups that predate naming show a
+  dash instead of a guessed value.
+- The level is **read off the proof screenshot**, not requested from anywhere. Garena
+  publishes no authorized API for it and the number exists neither in the game's local
+  data nor in the backup snapshots, so the only honest source is the lobby avatar badge
+  itself. When a named guest is saved, the app crops that badge out of the PNG, binarises
+  it, splits it into one column per digit and matches each against built-in digit
+  templates; the number it reads is stored in the CSV and shown as `Lv N`. Anything
+  ambiguous — a popup over the badge, an unreadable glyph — is stored as unknown and shows
+  a dash rather than a guess, and guests farmed before this existed stay a dash until they
+  are farmed again.
 - The character card in **Newbie Preset** is a toggle, not a claim button: tapping a
   character that is already equipped unequips it. That is why the farm does not tap
   there — every fresh guest ships with Maxim, **Dimitri**, Thiva and Sonia granted and
